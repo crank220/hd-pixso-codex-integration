@@ -90,6 +90,37 @@ test('audit reports unverified company standards instead of claiming compliance'
   assert.equal(a.visualReviewRequired, true);
 });
 
+test('standards audit distinguishes partial page coverage from three required pages', async () => {
+  const { p, upstream } = api();
+  p.root.name = 'UI/UX设计标注系统';
+  const pages = ['关于系统', '使用说明', '控件'].map((name) => {
+    const page = p.currentPage.clone();
+    page.name = name;
+    p.root.appendChild(page);
+    return page;
+  });
+  const service = new DesignService(upstream);
+  const s = await service.begin({ pageName: 'gpt测试' });
+  const read = (nodeId) => service.reference({ documentName: p.root.name, nodeId });
+  await read('1:2');
+  let a = await service.audit({ scopeToken: s.scopeToken });
+  assert.equal(a.annotation.status, 'partially-read');
+  assert.equal(a.annotation.missingPages.length, 3);
+  await read(pages[0].id);
+  await read(pages[0].id);
+  await read('1:1');
+  a = await service.audit({ scopeToken: s.scopeToken });
+  assert.deepEqual(a.annotation.missingPages, ['使用说明', '控件']);
+  assert.equal(a.annotation.coverageComplete, false);
+  await assert.rejects(read('missing'), /NODE_NOT_FOUND/);
+  for (const page of pages.slice(1)) await read(page.id);
+  a = await service.audit({ scopeToken: s.scopeToken });
+  assert.equal(a.annotation.status, 'read-not-audited');
+  assert.equal(a.annotation.coverageComplete, true);
+  assert.deepEqual(a.annotation.missingPages, []);
+  assert.equal(a.annotation.reviewRequired, true);
+});
+
 test('bare component IDs cannot bypass the confirmed mapping requirement', async () => {
   const { upstream } = api(),
     service = new DesignService(upstream),

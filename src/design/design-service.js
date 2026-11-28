@@ -232,6 +232,12 @@ export class DesignService {
         nodeId: value.node.id,
         readAt: new Date().toISOString(),
         textCount: value.texts.length,
+        pages: {
+          ...this.references.get(documentName)?.pages,
+          ...(value.node.type === 'PAGE'
+            ? { [value.node.name]: { nodeId: value.node.id, readAt: new Date().toISOString() } }
+            : {}),
+        },
       });
       return value;
     });
@@ -244,12 +250,21 @@ export class DesignService {
       const config = projectRoot ? await loadProjectConfig(projectRoot) : null;
       const standard = config?.annotation?.documentName ?? 'UI/UX设计标注系统';
       const receipt = this.references.get(standard);
+      const requiredPages = ['关于系统', '使用说明', '控件'];
+      const missingPages = requiredPages.filter((name) => !receipt?.pages?.[name]);
       return {
         ...result,
         annotation: {
           standard,
-          status: receipt ? 'read-not-audited' : 'not-read',
+          status: receipt
+            ? missingPages.length
+              ? 'partially-read'
+              : 'read-not-audited'
+            : 'not-read',
           receipt: receipt ?? null,
+          requiredPages,
+          missingPages,
+          coverageComplete: missingPages.length === 0,
           reviewRequired: true,
         },
         quality: {
