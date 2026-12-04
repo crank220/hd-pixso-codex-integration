@@ -47058,6 +47058,7 @@ async function canvasRuntime(input2) {
     scope = {
       documentIdentity: identity(),
       pageId: page.id,
+      ...input2.expectedPageParentId ? { expectedPageParentId: input2.expectedPageParentId } : {},
       rootId: root2.id,
       pageName: page.name,
       ...!target && input2.pageName ? { explicitPage: true } : {}
@@ -47066,6 +47067,11 @@ async function canvasRuntime(input2) {
   if (!scope) fail("SCOPE_REQUIRED");
   if (identity() !== scope.documentIdentity) fail("DOCUMENT_CHANGED");
   if (page.id !== scope.pageId) fail("PAGE_CHANGED");
+  const checkPageParent = () => {
+    if (scope.expectedPageParentId && page.parent?.id !== scope.expectedPageParentId)
+      fail("PAGE_PARENT_MISMATCH", "Verify the intended folder before continuing");
+  };
+  checkPageParent();
   const root = get(scope.rootId);
   if (!root || !inside(root, page)) fail("SCOPE_REMOVED");
   const before = snapshot(root);
@@ -47439,6 +47445,7 @@ async function canvasRuntime(input2) {
       }
     })
   );
+  checkPageParent();
   if (identity() !== scope.documentIdentity) fail("DOCUMENT_CHANGED");
   if ((target || scope.explicitPage ? page.id : api.currentPage.id) !== scope.pageId)
     fail("PAGE_CHANGED");
@@ -48135,7 +48142,7 @@ var DesignService = class {
     });
   }
   /** 几何/字体检查不代替截图审查；图标状态、标注合规与纯产品画面保留人工核对项。 */
-  async audit({ scopeToken, projectRoot, checks = [] }) {
+  async audit({ scopeToken, projectRoot, checks = [], deliveryReview = false }) {
     return this.serial(async () => {
       const s = this.session(scopeToken), result = await this.evaluate({ action: "audit", scope: s.scope, checks });
       const config2 = projectRoot ? await loadProjectConfig(projectRoot) : null;
@@ -48143,8 +48150,11 @@ var DesignService = class {
       const receipt = this.references.get(standard);
       const requiredPages = ["\u5173\u4E8E\u7CFB\u7EDF", "\u4F7F\u7528\u8BF4\u660E", "\u63A7\u4EF6"];
       const missingPages = requiredPages.filter((name) => !receipt?.pages?.[name]);
+      if (deliveryReview && missingPages.length)
+        throw Error("DELIVERY_BLOCKED: \u7F3A\u5C11\u672C\u6B21\u89C4\u8303\u8BFB\u53D6\u8BB0\u5F55\uFF1A" + missingPages.join("\u3001"));
       return {
         ...result,
+        ...deliveryReview ? { deliveryStatus: "requires-business-and-visual-review" } : {},
         annotation: {
           standard,
           status: receipt ? missingPages.length ? "partially-read" : "read-not-audited" : "not-read",
@@ -48255,6 +48265,7 @@ register(
   "\u7ED1\u5B9A\u6307\u5B9A\u9875\u9762\u6216\u5B50\u6811\u3002\u672C\u5730\u4F7F\u7528\u6D3B\u52A8\u6587\u4EF6\uFF1BpageName\u7CBE\u786E\u5B9A\u4F4D\u552F\u4E00\u9875\u9762\uFF0C\u7F3A\u7701\u7ED1\u5B9A\u6D3B\u52A8\u9875\u3002\u8FDC\u7A0B\u5FC5\u987B\u4F20targetUrl\u542Bitem-id\u7684\u56FE\u5C42\u94FE\u63A5\uFF1B\u8FD4\u56DE scopeToken \u4E0E revision\uFF0C\u6240\u6709\u5199\u5165\u9650\u4E8E\u8BE5\u8303\u56F4\u3002",
   {
     pageName: external_exports.string().optional(),
+    expectedPageParentId: nodeIdSchema.optional().describe("\u6709\u6307\u5B9A\u76EE\u5F55\u65F6\u4F20\u5165\u72EC\u7ACB\u6838\u5B9E\u7684\u76EE\u6807\u7236\u7EA7 ID"),
     rootId: nodeIdSchema.optional(),
     targetUrl: external_exports.string().url().optional()
   },
@@ -48319,6 +48330,7 @@ register(
   {
     scopeToken: nodeIdSchema,
     projectRoot: external_exports.string().optional(),
+    deliveryReview: external_exports.boolean().default(false).describe("\u6B63\u5F0F\u4EA4\u4ED8\u524D\u5F00\u542F\uFF0C\u89C4\u8303\u8BB0\u5F55\u7F3A\u5931\u65F6\u4E2D\u65AD"),
     checks: external_exports.array(
       external_exports.object({
         nodeIds: external_exports.array(nodeIdSchema).min(2).max(100),

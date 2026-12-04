@@ -106,6 +106,10 @@ test('standards audit distinguishes partial page coverage from three required pa
   let a = await service.audit({ scopeToken: s.scopeToken });
   assert.equal(a.annotation.status, 'partially-read');
   assert.equal(a.annotation.missingPages.length, 3);
+  await assert.rejects(
+    service.audit({ scopeToken: s.scopeToken, deliveryReview: true }),
+    /DELIVERY_BLOCKED/,
+  );
   await read(pages[0].id);
   await read(pages[0].id);
   await read('1:1');
@@ -116,6 +120,10 @@ test('standards audit distinguishes partial page coverage from three required pa
   for (const page of pages.slice(1)) await read(page.id);
   a = await service.audit({ scopeToken: s.scopeToken });
   assert.equal(a.annotation.status, 'read-not-audited');
+  assert.equal(
+    (await service.audit({ scopeToken: s.scopeToken, deliveryReview: true })).deliveryStatus,
+    'requires-business-and-visual-review',
+  );
   assert.equal(a.annotation.coverageComplete, true);
   assert.deepEqual(a.annotation.missingPages, []);
   assert.equal(a.annotation.reviewRequired, true);
@@ -208,6 +216,23 @@ test('local page changes during font loading still reject before any mutation', 
       operations: [{ op: 'update', nodeId: '1:3', props: { text: 'must not apply' } }],
     }),
     /PAGE_CHANGED/,
+  );
+  assert.equal(p.getNodeById('1:3').characters, '模版');
+});
+
+test('folder binding rejects a wrong parent and a page moved after binding', async () => {
+  const { p, upstream } = api();
+  const service = new DesignService(upstream);
+  await assert.rejects(service.begin({ expectedPageParentId: 'wrong' }), /PAGE_PARENT_MISMATCH/);
+  const s = await service.begin({ expectedPageParentId: p.currentPage.parent.id });
+  p.currentPage.parent = { id: 'different' };
+  await assert.rejects(
+    service.patch({
+      scopeToken: s.scopeToken,
+      expectedRevision: s.revision,
+      operations: [{ op: 'update', nodeId: '1:3', props: { text: 'changed' } }],
+    }),
+    /PAGE_PARENT_MISMATCH/,
   );
   assert.equal(p.getNodeById('1:3').characters, '模版');
 });

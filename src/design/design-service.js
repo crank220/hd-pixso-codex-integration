@@ -243,7 +243,7 @@ export class DesignService {
     });
   }
   /** 几何/字体检查不代替截图审查；图标状态、标注合规与纯产品画面保留人工核对项。 */
-  async audit({ scopeToken, projectRoot, checks = [] }) {
+  async audit({ scopeToken, projectRoot, checks = [], deliveryReview = false }) {
     return this.serial(async () => {
       const s = this.session(scopeToken),
         result = await this.evaluate({ action: 'audit', scope: s.scope, checks });
@@ -252,8 +252,11 @@ export class DesignService {
       const receipt = this.references.get(standard);
       const requiredPages = ['关于系统', '使用说明', '控件'];
       const missingPages = requiredPages.filter((name) => !receipt?.pages?.[name]);
+      if (deliveryReview && missingPages.length)
+        throw Error('DELIVERY_BLOCKED: 缺少本次规范读取记录：' + missingPages.join('、'));
       return {
         ...result,
+        ...(deliveryReview ? { deliveryStatus: 'requires-business-and-visual-review' } : {}),
         annotation: {
           standard,
           status: receipt

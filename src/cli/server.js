@@ -68,6 +68,7 @@ register(
   '绑定指定页面或子树。本地使用活动文件；pageName精确定位唯一页面，缺省绑定活动页。远程必须传targetUrl含item-id的图层链接；返回 scopeToken 与 revision，所有写入限于该范围。',
   {
     pageName: z.string().optional(),
+    expectedPageParentId: id.optional().describe('有指定目录时传入独立核实的目标父级 ID'),
     rootId: id.optional(),
     targetUrl: z.string().url().optional(),
   },
@@ -132,6 +133,7 @@ register(
   {
     scopeToken: id,
     projectRoot: z.string().optional(),
+    deliveryReview: z.boolean().default(false).describe('正式交付前开启，规范记录缺失时中断'),
     checks: z
       .array(
         z

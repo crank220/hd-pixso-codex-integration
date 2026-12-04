@@ -166,6 +166,7 @@ export async function canvasRuntime(input) {
     scope = {
       documentIdentity: identity(),
       pageId: page.id,
+      ...(input.expectedPageParentId ? { expectedPageParentId: input.expectedPageParentId } : {}),
       rootId: root.id,
       pageName: page.name,
       ...(!target && input.pageName ? { explicitPage: true } : {}),
@@ -174,6 +175,11 @@ export async function canvasRuntime(input) {
   if (!scope) fail('SCOPE_REQUIRED');
   if (identity() !== scope.documentIdentity) fail('DOCUMENT_CHANGED');
   if (page.id !== scope.pageId) fail('PAGE_CHANGED');
+  const checkPageParent = () => {
+    if (scope.expectedPageParentId && page.parent?.id !== scope.expectedPageParentId)
+      fail('PAGE_PARENT_MISMATCH', 'Verify the intended folder before continuing');
+  };
+  checkPageParent();
   const root = get(scope.rootId);
   if (!root || !inside(root, page)) fail('SCOPE_REMOVED');
   const before = snapshot(root);
@@ -636,6 +642,7 @@ export async function canvasRuntime(input) {
       }
     }),
   );
+  checkPageParent();
   if (identity() !== scope.documentIdentity) fail('DOCUMENT_CHANGED');
   if ((target || scope.explicitPage ? page.id : api.currentPage.id) !== scope.pageId)
     fail('PAGE_CHANGED');
