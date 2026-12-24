@@ -39,7 +39,7 @@ const shot = 'sha256:' + createHash('sha256').update(Buffer.from(data, 'base64')
 1. 读取产品文档和已确认决定，写出需求版本、范围、主路径、异常、提示和待定项。逐字段记录必填、默认值、字数及计数单位、素材类型和数量、校验时机与依据。对照输入框计数、选择器筛选、旁注及错误态，发现冲突先确认受影响部分。按[标注规则](annotations.md#标注清单和模块绘制)完整读取三页，排除废稿。不要从示例数据猜上限或扩展可上传类型。
 2. 按上方浏览器自动检测规则选择可用工具。用实际截图查看规范演示和同端设计师稿，区分强制要求与参考画法。
 3. 按[连接方式](connections.md)用 `pixso_begin({kind:"reference",pageName,rootId})` 绑定参考，可绑定多份。回到授权目标，用 `pixso_begin({initialDraft:true,pageName,rootId})` 绑定。远程分别使用可定位的容器链接。并用浏览器时核实两端文件、页面、分区一致。
-4. 按下方方法把 PRD 整理成用户操作流程。用同一份数据调用 `pixso_outline({scopeToken,modules,rules})`，在会话内查看返回的 `executionMarkdown`，先沿路径核对用户能否完成任务，再核对字段、状态、提示和适用规则。默认不另存说明书、绘制计划、阶段记录或核验数据。
+4. 按下方方法整理用户操作流程，先[从操作发现设计决策](annotations.md#从操作发现设计决策)。把已确认的差异写入对应步骤的 `annotation` 和 `acceptance`，将模块说明、控件注释和状态分别登记为 `note`、`native`、`state`，用 `ruleIds` 关联步骤。调用 `pixso_outline({scopeToken,modules,rules})`，在会话内查看返回的 `executionMarkdown`，核对路径、字段、状态、提示和规则。默认不另存执行资料。
 
 ## 以用户操作流程组织设计稿
 
@@ -69,7 +69,11 @@ const shot = 'sha256:' + createHash('sha256').update(Buffer.from(data, 'base64')
 
 执行顺序为一个模块的画面、旁注、连线、控件注释、截图、审计，然后是下一个模块。首次需要连接线或注释时立即完成一个真实样例并核实，先排查可复用的失败原因。每条 page 或 overlay 去线分别登记来源与独立结果步骤，checkpoint 的 nodeId 必须落在所属画板内。跨画板来源是 inline 时，取该状态所在画板内的实际控件。不得把多个独立画板登记为同一步。
 
-每个需要单独说明的控件在 outline.rules 增加 check 为 native 的规则，填写 category 和 terms，关联到所属模块和步骤。确实没有适用控件时在模块填写 nativeSkipReason，工具故障不属于业务豁免。查看 annotationPlan.modules[].checklist 逐项核对。
+每个需要独立说明的控件在 `rules` 登记 `check:"native"`，按规范选 `category`，用能区分行为的短语填写 `terms`。例如已确认「打开编辑时和提交时分别检查引用」时，检查两次触发时机，单写「文件已删除」仍有遗漏。确实没有适用控件时在模块填写 nativeSkipReason，工具故障不属于业务豁免。
+
+模块审计前从成稿反查，再与 `annotationPlan.modules[].checklist` 对照。首稿发现漏项时保留已有模块顺序、步骤及原生注释任务，更新完整 `pixso_outline`，补画并在实际控件上创建缺失的注释，重开、刷新、读回后按最新版本复验。改稿只处理授权变更及其影响，保留用户手动删除的注释。
+
+保存同组原生注释后，按[展开注释时的避让](annotations.md#展开注释时的避让)检查编辑器实景。用同一视图核对卡片、引线和相邻状态，记录缩放比例及遮挡情况。只读回单条正文无法确认整组可读。发现遮挡时先修正，重新读取最新版本并截图复验，未验证前保留为待核对项。
 
 按 `annotationPlan.reuseMethod` 选择当前步骤的首个可用来源。示例为 `{"component":"unavailable","layers":"unavailable","system":"available","evidence":"无完整实例，原组合不可复制。首页 → 新建投放 → 添加内容 → 素材库，实测五列资源网格"}`。示例值不能代替本次测量。缺项提示 `REUSE_CHECK_REQUIRED` 时核实该项，不默认跳过。
 
