@@ -68,6 +68,25 @@ export function resolveConnectorStyle({ designer, standard }, read) {
   };
 }
 
+// 与取样共用归一化逻辑，比较实际可见颜色与合成透明度。
+export function compareConnectorStyle(node, report) {
+  const actual = extract(node);
+  const mismatches = [];
+  const visualCheck = [...report.visualCheck];
+  for (const [key, value] of Object.entries(report.values)) {
+    if (actual[key] === undefined && nativeFields.includes(key)) {
+      visualCheck.push(key);
+    } else if (
+      typeof value === 'number'
+        ? !(Math.abs(value - actual[key]) < 0.0001)
+        : JSON.stringify(value) !== JSON.stringify(actual[key])
+    ) {
+      mismatches.push(key);
+    }
+  }
+  return { actual, mismatches, visualCheck };
+}
+
 export function styledConnector(op, report) {
   const { stroke, strokeWeight, opacity, dashPattern, ...nativeStyle } = report.values;
   const { styleFrom, ...rest } = op;

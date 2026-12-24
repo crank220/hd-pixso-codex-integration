@@ -345,6 +345,9 @@ export const visualReviewSchema = z
             to: id,
             opensOverlay,
             connectorId: id.optional(),
+            styleFrom: connectorStyleSchema
+              .optional()
+              .describe('首稿有连线时逐条提交同用途样线，含浏览器补线。'),
           })
           .strict(),
       )

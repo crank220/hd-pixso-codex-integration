@@ -134,9 +134,9 @@ $hd-design
 
 已有界面按同端、同用途、同状态核对，依次使用 Pixso 原生组件、普通可编辑图层、授权系统 UI 实测还原。都不可用时按项目规范补齐。复制受限时用可用浏览器量取网页 DOM 与 CSS，并在目标页建立可编辑图层。首稿通过 `drawingSteps[].reuse` 登记候选来源，MCP 返回 `annotationPlan.reuseMethod`。来源变化可在 `pixso_checkpoint` 更新。详见[复用业务组件](skills/hd-design/references/operations.md#复用业务组件)。
 
-连线样式[按本次规范和同用途设计师稿取样](skills/hd-design/references/annotations.md#连线取样)。通过 `pixso_read.connectorStyle` 查阅样式和来源，绘制时用 `connector.styleFrom` 传入同一组来源。每个规范属性单独优先，未开放的箭头或线型在 Pixso 中目视核对。
+连线样式[按本次规范和同用途设计师稿取样](skills/hd-design/references/annotations.md#连线取样)。通过 `pixso_read.connectorStyle` 查阅样式和来源，绘制时用 `connector.styleFrom` 传入同一组来源。每个规范属性单独优先，未开放的箭头或线型在 Pixso 中目视核对。 首稿审计在 `visualReview.steps[].styleFrom` 提交同一来源，含浏览器绘制的连线。
 
-交互说明可用 `rules[].guide` 生成正文，核对时用 `controlId` 定位来源控件。画原生连接线前，`pixso_read` 的 `routing` 按实际图层和本组连线给出吸附方向、折点或冲突位置。见[交互旁注与连线规划](skills/hd-design/references/annotations.md#交互旁注正文)。
+交互说明可用 `rules[].guide` 生成正文，核对时用 `controlId` 定位来源控件。画原生连接线前，`pixso_read` 的 `routing` 按实际图层和本组连线给出吸附方向、折点或冲突位置。优先直达对应边。`canvas-point` 需用画布坐标落点，`adjust-layout` 先调整布局。见[交互旁注与连线规划](skills/hd-design/references/annotations.md#交互旁注正文)。
 
 首稿以用户操作流程组织。每个模块写明目标 `goal`，用 `drawingSteps[].flow` 记录真实入口、操作、结果和恢复方式。主线从左至右，分支在来源画面下方，局部反馈靠近控件。续作时 `annotationPlan.flowSource` 可定位来源步骤的核对节点。已有无流程字段的计划仍可继续。
 

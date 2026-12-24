@@ -38,6 +38,40 @@ function ports(b) {
   return { RIGHT: [b.right, y], LEFT: [b.x, y], BOTTOM: [x, b.bottom], TOP: [x, b.y] };
 }
 
+// 优先投影到正对的画板边缘，为圆角和相邻线留出间距。
+function directRoute(a, b, side, blocks, reserved, gap) {
+  const startMagnet = { LEFT: 'RIGHT', RIGHT: 'LEFT', TOP: 'BOTTOM', BOTTOM: 'TOP' }[side];
+  const start = ports(a)[startMagnet];
+  const [x, y] = start;
+  const [u, v] = ports(b)[side];
+  const horizontal = side === 'LEFT' || side === 'RIGHT';
+  const inside = horizontal
+    ? y >= b.y + gap && y <= b.bottom - gap
+    : x >= b.x + gap && x <= b.right - gap;
+  const end = horizontal ? [u, y] : [x, v];
+  if (!inside || !outward(startMagnet, start, end) || Math.hypot(end[0] - x, end[1] - y) < gap)
+    return;
+  const line = segment(start, end);
+  if (
+    blocks.some((block) => intersects(line, block, gap)) ||
+    reserved.some((other) => intersects(line, other, gap))
+  )
+    return;
+  // 偏心落点需要画布坐标，不能把它当作原生边中点写入。
+  const target =
+    end[0] === u && end[1] === v
+      ? { endMagnet: side }
+      : { endSide: side, placement: 'canvas-point' };
+  return {
+    startMagnet,
+    ...target,
+    points: [start, end],
+    segments: [line],
+    obstacles: [],
+    conflicts: [],
+  };
+}
+
 function outward(side, [x, y], [u, v]) {
   return {
     RIGHT: u > x && v === y,
@@ -190,8 +224,11 @@ function browserGuide(boxes, viewport) {
     Math.round(viewport.y + (y - anchor.y) * sy),
   ];
   return (a, b, plan) => {
-    const port = (box, point) => {
-      const center = [(box.x + box.right) / 2, (box.y + box.bottom) / 2];
+    const port = (box, point, side) => {
+      const center =
+        side === 'LEFT' || side === 'RIGHT'
+          ? [(box.x + box.right) / 2, point[1]]
+          : [point[0], (box.y + box.bottom) / 2];
       const inset = Math.min(
         0.75,
         10 / (Math.hypot((point[0] - center[0]) * sx, (point[1] - center[1]) * sy) || 1),
@@ -202,8 +239,8 @@ function browserGuide(boxes, viewport) {
         snap: screen(point),
       };
     };
-    const start = port(a, plan.points[0]);
-    const end = port(b, plan.points.at(-1));
+    const start = port(a, plan.points[0], plan.startMagnet);
+    const end = port(b, plan.points.at(-1), plan.endSide ?? plan.endMagnet);
     const small = [a, b].some(
       (box) => Math.min((box.right - box.x) * sx, (box.bottom - box.y) * sy) < 16,
     );
@@ -237,6 +274,8 @@ export function planRoutes(tree, { steps, clearance = 12, viewport }, openings =
     const source = boardOf(a),
       target = boardOf(b);
     const side = source !== target && target === b ? facingSide(source, target) : null;
+    const section =
+      source.parent?.type === 'SECTION' && source.parent === target.parent ? source.parent : null;
     const nearby = [source, target, a, b, ...blocks, ...reserved];
     const xs = lanes(
       Math.min(source.right, b.right),
@@ -254,46 +293,55 @@ export function planRoutes(tree, { steps, clearance = 12, viewport }, openings =
       'y',
       'bottom',
     );
-    let best,
+    let best = side && directRoute(a, b, side, blocks, reserved, clearance),
       score = Infinity;
-    for (const [startMagnet, start] of Object.entries(ports(a)))
-      for (const [endMagnet, end] of Object.entries(ports(b))) {
-        if (side && endMagnet !== side) continue;
-        for (const points of candidates(start, end, xs, ys, clearance, startMagnet, endMagnet)) {
-          if (!outward(startMagnet, start, points[1]) || !outward(endMagnet, end, points.at(-2)))
-            continue;
-          const segments = points.slice(1).map((p, i) => segment(points[i], p));
-          if (segments.some((s) => intersects(s, a, 0) || intersects(s, b, 0))) continue;
-          const blocked = blocks.filter((block) =>
-            segments.some((s) => intersects(s, block, clearance)),
-          );
-          if (source !== target) {
-            for (const board of [source, target])
-              if (segments.some((s) => hugsEdge(s, board, clearance))) blocked.push(board);
+    if (!best)
+      for (const [startMagnet, start] of Object.entries(ports(a)))
+        for (const [endMagnet, end] of Object.entries(ports(b))) {
+          if (side && endMagnet !== side) continue;
+          for (const points of candidates(start, end, xs, ys, clearance, startMagnet, endMagnet)) {
+            if (!outward(startMagnet, start, points[1]) || !outward(endMagnet, end, points.at(-2)))
+              continue;
+            const segments = points.slice(1).map((p, i) => segment(points[i], p));
+            if (segments.some((s) => intersects(s, a, 0) || intersects(s, b, 0))) continue;
+            const blocked = blocks.filter((block) =>
+              segments.some((s) => intersects(s, block, clearance)),
+            );
+            if (
+              section &&
+              points.some(
+                ([x, y]) =>
+                  x < section.x || x > section.right || y < section.y || y > section.bottom,
+              )
+            )
+              blocked.push(section);
+            if (source !== target) {
+              for (const board of [source, target])
+                if (segments.some((s) => hugsEdge(s, board, clearance))) blocked.push(board);
+            }
+            const conflicts = reserved.filter((line) =>
+              segments.some((s) => intersects(s, line, clearance)),
+            );
+            const length = segments.reduce((sum, s) => sum + (s.right - s.x) + (s.bottom - s.y), 0);
+            const cost =
+              blocked.length * 1e9 +
+              conflicts.length * 1e6 +
+              length +
+              clearance * 4 * (points.length - 2);
+            if (cost >= score) continue;
+            score = cost;
+            best = {
+              startMagnet,
+              endMagnet,
+              points,
+              segments,
+              obstacles: blocked.map((o) => o.id),
+              conflicts: [...new Set(conflicts.map((l) => l.step))],
+            };
+            if (cost === length && points.length === 2) break;
           }
-          const conflicts = reserved.filter((line) =>
-            segments.some((s) => intersects(s, line, clearance / 2)),
-          );
-          const length = segments.reduce((sum, s) => sum + (s.right - s.x) + (s.bottom - s.y), 0);
-          const cost =
-            blocked.length * 1e9 +
-            conflicts.length * 1e6 +
-            length +
-            clearance * 4 * (points.length - 2);
-          if (cost >= score) continue;
-          score = cost;
-          best = {
-            startMagnet,
-            endMagnet,
-            points,
-            segments,
-            obstacles: blocked.map((o) => o.id),
-            conflicts: [...new Set(conflicts.map((l) => l.step))],
-          };
-          if (cost === length && points.length === 2) break;
         }
-      }
-    if (!best) return { from, to, status: 'adjust-layout' };
+    if (!best) return { from, to, status: 'adjust-layout', reason: 'no-clear-approach' };
     const { segments, ...plan } = best;
     const status = plan.obstacles.length || plan.conflicts.length ? 'adjust-layout' : 'suggested';
     if (status === 'suggested')
@@ -311,6 +359,7 @@ export function planRoutes(tree, { steps, clearance = 12, viewport }, openings =
       to,
       status,
       ...plan,
+      ...(status === 'adjust-layout' && { reason: 'move-board-or-note' }),
       ...(align ? { alignTarget: align } : {}),
       ...(guide && status === 'suggested' && !align ? { browser: guide(a, b, plan) } : {}),
     };

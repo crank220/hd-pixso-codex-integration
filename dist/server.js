@@ -44385,7 +44385,8 @@ var visualReviewSchema = external_exports.object({
       from: id,
       to: id,
       opensOverlay,
-      connectorId: id.optional()
+      connectorId: id.optional(),
+      styleFrom: connectorStyleSchema.optional().describe("\u9996\u7A3F\u6709\u8FDE\u7EBF\u65F6\u9010\u6761\u63D0\u4EA4\u540C\u7528\u9014\u6837\u7EBF\uFF0C\u542B\u6D4F\u89C8\u5668\u8865\u7EBF\u3002")
     }).strict()
   ).max(100).optional(),
   comparisons: external_exports.array(
@@ -44539,6 +44540,413 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync as readFileSync3, renameSync, writeFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// src/design/connector-style.js
+var nativeFields = ["connectorStartStrokeCap", "connectorEndStrokeCap", "connectorLineType"];
+var required2 = ["stroke", "strokeWeight", "opacity", "dashPattern"];
+var styleSchema = layerPropsSchema.pick({ stroke: true, strokeWeight: true, opacity: true }).required().extend({
+  dashPattern: external_exports.array(external_exports.number().positive().max(1e3)).max(16),
+  ...Object.fromEntries(
+    nativeFields.map((k) => [
+      k,
+      external_exports.string().regex(/^[A-Z][A-Z0-9_]*$/).max(64).optional()
+    ])
+  )
+});
+function extract(node2) {
+  if (node2.type !== "CONNECTOR") throw Error("CONNECTOR_REFERENCE_REQUIRED: " + node2.id);
+  const paints = Array.isArray(node2.strokes) ? node2.strokes.filter((p) => p.visible !== false && p.opacity !== 0) : [];
+  const [paint] = paints;
+  const values = {};
+  if (paints.length === 1 && paint.type === "SOLID" && paint.color) {
+    values.stroke = "#" + ["r", "g", "b"].map(
+      (k) => Math.round(paint.color[k] * 255).toString(16).padStart(2, "0")
+    ).join("").toUpperCase();
+    values.opacity = (node2.opacity ?? 1) * (paint.opacity ?? 1);
+  }
+  for (const key of ["strokeWeight", "dashPattern", ...nativeFields])
+    if (node2[key] != null && node2[key] !== "MIXED") values[key] = node2[key];
+  return values;
+}
+function resolveConnectorStyle({ designer, standard }, read) {
+  const style = {}, sources = {};
+  function take(ref, kind, fields) {
+    const values = extract(read(ref, kind));
+    for (const field of fields ?? Object.keys(values)) {
+      if (values[field] === void 0) throw Error("STANDARD_STYLE_UNREADABLE: " + field);
+      style[field] = values[field];
+      sources[field] = { kind, nodeId: ref.nodeId, revision: ref.revision };
+    }
+  }
+  if (designer) take(designer, "designer");
+  if (standard) take(standard, "standard", standard.fields);
+  const missing = required2.filter((k) => style[k] === void 0);
+  if (missing.length) throw Error("CONNECTOR_STYLE_INCOMPLETE: " + missing.join(", "));
+  return {
+    values: styleSchema.parse(style),
+    sources,
+    visualCheck: nativeFields.filter((k) => style[k] === void 0)
+  };
+}
+function compareConnectorStyle(node2, report) {
+  const actual = extract(node2);
+  const mismatches = [];
+  const visualCheck = [...report.visualCheck];
+  for (const [key, value] of Object.entries(report.values)) {
+    if (actual[key] === void 0 && nativeFields.includes(key)) {
+      visualCheck.push(key);
+    } else if (typeof value === "number" ? !(Math.abs(value - actual[key]) < 1e-4) : JSON.stringify(value) !== JSON.stringify(actual[key])) {
+      mismatches.push(key);
+    }
+  }
+  return { actual, mismatches, visualCheck };
+}
+function styledConnector(op, report) {
+  const { stroke, strokeWeight, opacity, dashPattern, ...nativeStyle } = report.values;
+  const { styleFrom, ...rest } = op;
+  return {
+    ...rest,
+    props: { ...op.props, stroke, strokeWeight, opacity },
+    dashPattern,
+    nativeStyle
+  };
+}
+
+// src/design/overlay-returns.js
+function overlayReturns(steps, boardOf2) {
+  const sources = /* @__PURE__ */ new Map();
+  for (const { from, to, opensOverlay: opensOverlay2 } of steps) {
+    if (!opensOverlay2) continue;
+    const source = boardOf2(from);
+    const overlay = boardOf2(to);
+    if (!source || !overlay || source === overlay) continue;
+    if (!sources.has(overlay)) sources.set(overlay, /* @__PURE__ */ new Set());
+    sources.get(overlay).add(source);
+  }
+  return (from, to) => sources.get(boardOf2(from))?.has(boardOf2(to)) ?? false;
+}
+function draftOpenings(draft) {
+  const openings = [];
+  for (const { drawingSteps = [] } of draft?.modules ?? []) {
+    const accepted = /* @__PURE__ */ new Map();
+    for (const { id: id2, flow, proof } of drawingSteps) {
+      if (proof?.outcome !== "accepted") continue;
+      const from = accepted.get(flow?.from);
+      if (from && flow.view === "overlay")
+        openings.push({ from, to: proof.nodeId, opensOverlay: true });
+      accepted.set(id2, proof.nodeId);
+    }
+  }
+  return openings;
+}
+function checkOverlayConnectors(nodes, operations, openings) {
+  const pending = new Map(operations.filter((op) => op.key).map((op) => ["$" + op.key, op]));
+  function boardOf2(id2) {
+    const seen = /* @__PURE__ */ new Set();
+    let board;
+    while (id2 && !seen.has(id2)) {
+      seen.add(id2);
+      const node2 = nodes.get(id2)?.node ?? pending.get(id2);
+      const type = node2?.type ?? node2?.kind?.toUpperCase();
+      if (!node2 || type === "SECTION" || type === "PAGE") break;
+      if (type === "FRAME") board = id2;
+      id2 = node2.parentId;
+    }
+    return board;
+  }
+  const connectors = operations.filter((op) => op.op === "connector");
+  const isReturn = overlayReturns([...openings, ...connectors], boardOf2);
+  for (const { from, to } of connectors) {
+    if (isReturn(from, to))
+      throw Error(
+        "REDUNDANT_OVERLAY_RETURN: " + from + " \u2192 " + to + " \u56DE\u5230\u539F\u753B\u677F\u53EA\u5199\u65C1\u6CE8\uFF0C\u8BF7\u79FB\u9664\u56DE\u7EBF\u64CD\u4F5C"
+      );
+  }
+}
+
+// src/design/connector-routing.js
+function geometry(root) {
+  const boxes = /* @__PURE__ */ new Map();
+  function visit2(n, parent) {
+    if (n.visible === false || n.opacity === 0 || n.name?.includes("\u5E9F\u7A3F") || n.type === "CONNECTOR")
+      return;
+    const x = parent ? parent.x + (n.x ?? 0) : 0, y = parent ? parent.y + (n.y ?? 0) : 0;
+    const box = {
+      id: n.id,
+      type: n.type,
+      background: (n.type === "RECTANGLE" || n.type === "FRAME") && !n.children?.length,
+      x,
+      y,
+      right: x + (n.width ?? 0),
+      bottom: y + (n.height ?? 0),
+      parent,
+      children: []
+    };
+    boxes.set(n.id, box);
+    if (parent) parent.children.push(box);
+    for (const child of n.children ?? []) visit2(child, box);
+  }
+  visit2(root);
+  return boxes;
+}
+function ports(b) {
+  const x = (b.x + b.right) / 2, y = (b.y + b.bottom) / 2;
+  return { RIGHT: [b.right, y], LEFT: [b.x, y], BOTTOM: [x, b.bottom], TOP: [x, b.y] };
+}
+function directRoute(a, b, side, blocks, reserved, gap) {
+  const startMagnet = { LEFT: "RIGHT", RIGHT: "LEFT", TOP: "BOTTOM", BOTTOM: "TOP" }[side];
+  const start = ports(a)[startMagnet];
+  const [x, y] = start;
+  const [u, v] = ports(b)[side];
+  const horizontal = side === "LEFT" || side === "RIGHT";
+  const inside = horizontal ? y >= b.y + gap && y <= b.bottom - gap : x >= b.x + gap && x <= b.right - gap;
+  const end = horizontal ? [u, y] : [x, v];
+  if (!inside || !outward(startMagnet, start, end) || Math.hypot(end[0] - x, end[1] - y) < gap)
+    return;
+  const line = segment(start, end);
+  if (blocks.some((block) => intersects(line, block, gap)) || reserved.some((other) => intersects(line, other, gap)))
+    return;
+  const target = end[0] === u && end[1] === v ? { endMagnet: side } : { endSide: side, placement: "canvas-point" };
+  return {
+    startMagnet,
+    ...target,
+    points: [start, end],
+    segments: [line],
+    obstacles: [],
+    conflicts: []
+  };
+}
+function outward(side, [x, y], [u, v]) {
+  return {
+    RIGHT: u > x && v === y,
+    LEFT: u < x && v === y,
+    BOTTOM: v > y && x === u,
+    TOP: v < y && x === u
+  }[side];
+}
+function segment([x, y], [u, v]) {
+  return { x: Math.min(x, u), right: Math.max(x, u), y: Math.min(y, v), bottom: Math.max(y, v) };
+}
+function intersects(a, b, gap) {
+  return a.x < b.right + gap && a.right > b.x - gap && a.y < b.bottom + gap && a.bottom > b.y - gap;
+}
+function lanes(start, end, boxes, gap, key, opposite) {
+  const mid = (start + end) / 2;
+  const choices = /* @__PURE__ */ new Set([mid]);
+  for (const b of boxes) {
+    choices.add(b[key] - gap);
+    choices.add(b[opposite] + gap);
+  }
+  return [...choices].sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid)).slice(0, 16);
+}
+function* detours(a, b, along, across, gap, vertical) {
+  const [x, y] = vertical ? [a[1], a[0]] : a;
+  const [u, v] = vertical ? [b[1], b[0]] : b;
+  const sign = Math.sign(u - x);
+  if (Math.abs(u - x) < 2 * gap) return;
+  const first = x + sign * gap;
+  const last = u - sign * gap;
+  const point = (p, q) => vertical ? [q, p] : [p, q];
+  const inner = along.filter((k) => (k - first) * sign > 0 && (last - k) * sign > 0);
+  for (const k of across) {
+    if (k === y || k === v) continue;
+    for (const [start, end] of [
+      [first, last],
+      ...inner.map((p) => [p, last]),
+      ...inner.map((p) => [first, p])
+    ]) {
+      if (start !== end)
+        yield [a, point(start, y), point(start, k), point(end, k), point(end, v), b];
+    }
+  }
+}
+function* candidates(a, b, xs, ys, gap, startSide, endSide) {
+  const [x, y] = a, [u, v] = b;
+  if (x === u || y === v) yield [a, b];
+  else {
+    yield [a, [u, y], b];
+    yield [a, [x, v], b];
+  }
+  if (y !== v) {
+    for (const k of xs) if (k !== x && k !== u) yield [a, [k, y], [k, v], b];
+  }
+  if (x !== u) {
+    for (const k of ys) if (k !== y && k !== v) yield [a, [x, k], [u, k], b];
+  }
+  if (startSide === "RIGHT" && endSide === "LEFT" && x < u || startSide === "LEFT" && endSide === "RIGHT" && x > u)
+    yield* detours(a, b, xs, ys, gap, false);
+  if (startSide === "BOTTOM" && endSide === "TOP" && y < v || startSide === "TOP" && endSide === "BOTTOM" && y > v)
+    yield* detours(a, b, ys, xs, gap, true);
+}
+function boardOf(node2) {
+  let board = node2;
+  for (let p = node2; p?.parent; p = p.parent) {
+    if (p.type === "FRAME") board = p;
+    if (p.parent.type === "SECTION" || p.parent.type === "PAGE") break;
+  }
+  return board;
+}
+function facingSide(source, target) {
+  const horizontal = source.right <= target.x ? "LEFT" : source.x >= target.right ? "RIGHT" : null;
+  const vertical = source.bottom <= target.y ? "TOP" : source.y >= target.bottom ? "BOTTOM" : null;
+  return horizontal && vertical ? null : horizontal || vertical;
+}
+function hugsEdge(s, box, gap) {
+  if (s.x === s.right) {
+    return (s.x <= box.x || s.x >= box.right) && s.y < box.bottom && s.bottom > box.y && Math.min(Math.abs(s.x - box.x), Math.abs(s.x - box.right)) < gap;
+  }
+  return (s.y <= box.y || s.y >= box.bottom) && s.x < box.right && s.right > box.x && Math.min(Math.abs(s.y - box.y), Math.abs(s.y - box.bottom)) < gap;
+}
+function obstacles(a, b) {
+  const ancestors = /* @__PURE__ */ new Set();
+  for (const box of [a, b]) for (let p = box.parent; p; p = p.parent) ancestors.add(p);
+  if (a === b || ancestors.has(a) || ancestors.has(b)) throw Error("INVALID_ROUTE_ENDPOINT");
+  const blocks = [];
+  function behind(child, p, endpoint) {
+    if (!child.background || child.x > endpoint.x || child.y > endpoint.y || child.right < endpoint.right || child.bottom < endpoint.bottom)
+      return false;
+    let branch = endpoint;
+    while (branch && branch.parent !== p) branch = branch.parent;
+    return branch && p.children.indexOf(child) < p.children.indexOf(branch);
+  }
+  for (const p of ancestors)
+    for (const child of p.children) {
+      if (child !== a && child !== b && !ancestors.has(child) && !behind(child, p, a) && !behind(child, p, b) && child.right > child.x && child.bottom > child.y)
+        blocks.push(child);
+    }
+  return blocks;
+}
+function browserGuide(boxes, viewport) {
+  const anchor2 = boxes.get(viewport.nodeId);
+  if (!anchor2 || anchor2.right <= anchor2.x || anchor2.bottom <= anchor2.y)
+    throw Error("ROUTE_ANCHOR_UNAVAILABLE: " + viewport.nodeId);
+  const sx = viewport.width / (anchor2.right - anchor2.x);
+  const sy = viewport.height / (anchor2.bottom - anchor2.y);
+  if (Math.abs(sx - sy) > 0.01 * Math.max(sx, sy))
+    throw Error("ROUTE_ANCHOR_MISMATCH: remeasure the full unrotated anchor in CSS pixels");
+  const screen = ([x, y]) => [
+    Math.round(viewport.x + (x - anchor2.x) * sx),
+    Math.round(viewport.y + (y - anchor2.y) * sy)
+  ];
+  return (a, b, plan) => {
+    const port = (box, point, side) => {
+      const center = side === "LEFT" || side === "RIGHT" ? [(box.x + box.right) / 2, point[1]] : [point[0], (box.y + box.bottom) / 2];
+      const inset = Math.min(
+        0.75,
+        10 / (Math.hypot((point[0] - center[0]) * sx, (point[1] - center[1]) * sy) || 1)
+      );
+      return {
+        nodeId: box.id,
+        hover: screen(point.map((v, i) => v + (center[i] - v) * inset)),
+        snap: screen(point)
+      };
+    };
+    const start = port(a, plan.points[0], plan.startMagnet);
+    const end = port(b, plan.points.at(-1), plan.endSide ?? plan.endMagnet);
+    const small = [a, b].some(
+      (box) => Math.min((box.right - box.x) * sx, (box.bottom - box.y) * sy) < 16
+    );
+    return {
+      status: small ? "zoom-in" : "verify-snapping",
+      start,
+      end,
+      bends: plan.points.slice(1, -1).map(screen)
+    };
+  };
+}
+function planRoutes(tree, { steps, clearance = 12, viewport }, openings = []) {
+  const boxes = geometry(tree), reserved = [];
+  const guide = viewport && browserGuide(boxes, viewport);
+  const isReturn = overlayReturns([...openings, ...steps], (id2) => {
+    const box = boxes.get(id2);
+    return box && boardOf(box).id;
+  });
+  function endpoint(id2) {
+    const b = boxes.get(id2);
+    if (!b || b.x >= b.right || b.y >= b.bottom) throw Error("ROUTE_ENDPOINT_UNAVAILABLE: " + id2);
+    return b;
+  }
+  return steps.map(({ from, to }) => {
+    const a = endpoint(from), b = endpoint(to);
+    if (isReturn(from, to)) return { from, to, status: "note-only", reason: "overlay-return" };
+    const blocks = obstacles(a, b);
+    const source = boardOf(a), target = boardOf(b);
+    const side = source !== target && target === b ? facingSide(source, target) : null;
+    const section = source.parent?.type === "SECTION" && source.parent === target.parent ? source.parent : null;
+    const nearby = [source, target, a, b, ...blocks, ...reserved];
+    const xs = lanes(
+      Math.min(source.right, b.right),
+      Math.max(source.x, b.x),
+      nearby,
+      clearance,
+      "x",
+      "right"
+    );
+    const ys = lanes(
+      Math.min(source.bottom, b.bottom),
+      Math.max(source.y, b.y),
+      nearby,
+      clearance,
+      "y",
+      "bottom"
+    );
+    let best = side && directRoute(a, b, side, blocks, reserved, clearance), score = Infinity;
+    if (!best)
+      for (const [startMagnet, start] of Object.entries(ports(a)))
+        for (const [endMagnet, end] of Object.entries(ports(b))) {
+          if (side && endMagnet !== side) continue;
+          for (const points of candidates(start, end, xs, ys, clearance, startMagnet, endMagnet)) {
+            if (!outward(startMagnet, start, points[1]) || !outward(endMagnet, end, points.at(-2)))
+              continue;
+            const segments2 = points.slice(1).map((p, i) => segment(points[i], p));
+            if (segments2.some((s) => intersects(s, a, 0) || intersects(s, b, 0))) continue;
+            const blocked = blocks.filter(
+              (block) => segments2.some((s) => intersects(s, block, clearance))
+            );
+            if (section && points.some(
+              ([x2, y2]) => x2 < section.x || x2 > section.right || y2 < section.y || y2 > section.bottom
+            ))
+              blocked.push(section);
+            if (source !== target) {
+              for (const board of [source, target])
+                if (segments2.some((s) => hugsEdge(s, board, clearance))) blocked.push(board);
+            }
+            const conflicts = reserved.filter(
+              (line) => segments2.some((s) => intersects(s, line, clearance))
+            );
+            const length = segments2.reduce((sum, s) => sum + (s.right - s.x) + (s.bottom - s.y), 0);
+            const cost = blocked.length * 1e9 + conflicts.length * 1e6 + length + clearance * 4 * (points.length - 2);
+            if (cost >= score) continue;
+            score = cost;
+            best = {
+              startMagnet,
+              endMagnet,
+              points,
+              segments: segments2,
+              obstacles: blocked.map((o) => o.id),
+              conflicts: [...new Set(conflicts.map((l) => l.step))]
+            };
+            if (cost === length && points.length === 2) break;
+          }
+        }
+    if (!best) return { from, to, status: "adjust-layout", reason: "no-clear-approach" };
+    const { segments, ...plan } = best;
+    const status = plan.obstacles.length || plan.conflicts.length ? "adjust-layout" : "suggested";
+    if (status === "suggested")
+      reserved.push(...segments.map((s) => ({ ...s, step: from + " \u2192 " + to })));
+    const [x, y] = plan.points[0], [u, v] = plan.points.at(-1);
+    const align = plan.points.length === 4 && Math.abs(y - v) > 0 && Math.abs(y - v) < 1 ? { axis: "y", delta: y - v } : plan.points.length === 4 && Math.abs(x - u) > 0 && Math.abs(x - u) < 1 ? { axis: "x", delta: x - u } : null;
+    return {
+      from,
+      to,
+      status,
+      ...plan,
+      ...status === "adjust-layout" && { reason: "move-board-or-note" },
+      ...align ? { alignTarget: align } : {},
+      ...guide && status === "suggested" && !align ? { browser: guide(a, b, plan) } : {}
+    };
+  });
+}
 
 // src/library/catalog.js
 import { readFileSync as readFileSync2 } from "node:fs";
@@ -44729,58 +45137,6 @@ function selectLibraryResource(libraryId, kind, key) {
   return { ...asset, libraryId, sourceFileKey: catalog2.source.fileKey, sourceNodeId: asset.id };
 }
 
-// src/design/overlay-returns.js
-function overlayReturns(steps, boardOf2) {
-  const sources = /* @__PURE__ */ new Map();
-  for (const { from, to, opensOverlay: opensOverlay2 } of steps) {
-    if (!opensOverlay2) continue;
-    const source = boardOf2(from);
-    const overlay = boardOf2(to);
-    if (!source || !overlay || source === overlay) continue;
-    if (!sources.has(overlay)) sources.set(overlay, /* @__PURE__ */ new Set());
-    sources.get(overlay).add(source);
-  }
-  return (from, to) => sources.get(boardOf2(from))?.has(boardOf2(to)) ?? false;
-}
-function draftOpenings(draft) {
-  const openings = [];
-  for (const { drawingSteps = [] } of draft?.modules ?? []) {
-    const accepted = /* @__PURE__ */ new Map();
-    for (const { id: id2, flow, proof } of drawingSteps) {
-      if (proof?.outcome !== "accepted") continue;
-      const from = accepted.get(flow?.from);
-      if (from && flow.view === "overlay")
-        openings.push({ from, to: proof.nodeId, opensOverlay: true });
-      accepted.set(id2, proof.nodeId);
-    }
-  }
-  return openings;
-}
-function checkOverlayConnectors(nodes, operations, openings) {
-  const pending = new Map(operations.filter((op) => op.key).map((op) => ["$" + op.key, op]));
-  function boardOf2(id2) {
-    const seen = /* @__PURE__ */ new Set();
-    let board;
-    while (id2 && !seen.has(id2)) {
-      seen.add(id2);
-      const node2 = nodes.get(id2)?.node ?? pending.get(id2);
-      const type = node2?.type ?? node2?.kind?.toUpperCase();
-      if (!node2 || type === "SECTION" || type === "PAGE") break;
-      if (type === "FRAME") board = id2;
-      id2 = node2.parentId;
-    }
-    return board;
-  }
-  const connectors = operations.filter((op) => op.op === "connector");
-  const isReturn = overlayReturns([...openings, ...connectors], boardOf2);
-  for (const { from, to } of connectors) {
-    if (isReturn(from, to))
-      throw Error(
-        "REDUNDANT_OVERLAY_RETURN: " + from + " \u2192 " + to + " \u56DE\u5230\u539F\u753B\u677F\u53EA\u5199\u65C1\u6CE8\uFF0C\u8BF7\u79FB\u9664\u56DE\u7EBF\u64CD\u4F5C"
-      );
-  }
-}
-
 // src/design/visual-review.js
 var annotationKeys = new Set(
   searchLibrary({
@@ -44842,7 +45198,7 @@ function measure(node2, property) {
   const v = node2[property];
   return typeof v === "number" || typeof v === "string" ? v : void 0;
 }
-function reviewDesign(tree, plan, getReference, previews, initialDraft = false, hasReferenceScope = false, openings = []) {
+function reviewDesign(tree, plan, getReference, previews, initialDraft = false, hasReferenceScope = false, openings = [], getConnectorStyle) {
   const targets = indexLayers(tree), issues = [], comparisons = [];
   if (initialDraft && !hasReferenceScope) issues.push({ rule: "reference-scope-missing" });
   const check2 = (id2, role2) => {
@@ -44927,8 +45283,17 @@ function reviewDesign(tree, plan, getReference, previews, initialDraft = false, 
     if (from && to && from !== to && !plan.steps?.some((step) => owningBoard(step.from) === from && owningBoard(step.to) === to))
       issues.push({ rule: "missing-overlay-opening", from, to });
   }
-  const usedConnectors = /* @__PURE__ */ new Set();
-  for (const { action, from, to, connectorId } of plan.steps ?? []) {
+  const usedConnectors = /* @__PURE__ */ new Set(), connectorStyleReports = [];
+  const usable = (id2) => {
+    const item = targets.get(id2);
+    return item && !item.hidden && item.node.width > 0 && item.node.height > 0;
+  };
+  const drawn = initialDraft ? (plan.steps ?? []).filter(
+    (s) => s.connectorId && targets.get(s.connectorId)?.node.type === "CONNECTOR" && s.from !== s.to && usable(s.from) && usable(s.to) && (!boards.size || owningBoard(s.from) !== owningBoard(s.to))
+  ) : [];
+  const routes = drawn.length ? planRoutes(tree, { steps: drawn }, openings) : [];
+  const routeById = new Map(drawn.map((step, i) => [step.connectorId, routes[i]]));
+  for (const { action, from, to, connectorId, styleFrom } of plan.steps ?? []) {
     check2(from, action);
     check2(to, action);
     const detail = { action, from, to, connectorId };
@@ -44953,6 +45318,25 @@ function reviewDesign(tree, plan, getReference, previews, initialDraft = false, 
     }
     if (usedConnectors.has(connectorId)) issues.push({ rule: "step-connector-reused", ...detail });
     usedConnectors.add(connectorId);
+    if (styleFrom && getConnectorStyle) {
+      const expected = getConnectorStyle(styleFrom, connectorId);
+      const comparison = compareConnectorStyle(node2, expected);
+      connectorStyleReports.push({ connectorId, expected: expected.values, ...comparison });
+      if (comparison.mismatches.length)
+        issues.push({ rule: "connector-style-mismatch", ...detail, fields: comparison.mismatches });
+    } else if (initialDraft) issues.push({ rule: "connector-style-source-required", ...detail });
+    const route = routeById.get(connectorId);
+    if (route?.status === "suggested" && route.points.length === 2) {
+      const [[, y], [, v]] = route.points;
+      const across = y === v ? node2.height : node2.width;
+      if (across > Math.max(2, (node2.strokeWeight ?? 1) * 2))
+        issues.push({
+          rule: "unnecessary-connector-bend",
+          ...detail,
+          expected: route.points,
+          across
+        });
+    }
     if (from === to || node2.connectorStart !== void 0 && node2.connectorStart?.endpointNodeId !== from || node2.connectorEnd !== void 0 && node2.connectorEnd?.endpointNodeId !== to) {
       issues.push({ rule: "step-endpoint-mismatch", ...detail });
     }
@@ -45004,6 +45388,7 @@ function reviewDesign(tree, plan, getReference, previews, initialDraft = false, 
   }
   return {
     comparisons,
+    ...connectorStyleReports.length && { connectorStyleReports },
     issues,
     representatives: plan.representatives,
     status: issues.length ? "needs-correction" : "requires-visual-review"
@@ -45314,7 +45699,7 @@ function executionMarkdown(plan, tree) {
     "",
     "\u9010\u9879\u6838\u5BF9\u9700\u6C42\u4E2D\u7684\u72EC\u7ACB\u5165\u53E3\u3002\u6BCF\u4E2A\u529F\u80FD\u5355\u72EC\u5EFA\u7ACB\u539F\u751F SECTION\uFF0C\u753B\u677F\u4E0E\u65C1\u6CE8\u540C\u5C5E\u8BE5\u5206\u533A\u3002\u9884\u7559\u6807\u9898\u3001\u65C1\u6CE8\u548C\u8D70\u7EBF\u7A7A\u95F4\u3002",
     "\u9010\u9879\u6838\u5BF9\u5B57\u6BB5\u9650\u5236\u548C\u7D20\u6750\u8303\u56F4\u7684\u4F9D\u636E\u3002\u7528 textChecks \u6BD4\u5BF9\u8BA1\u6570\u548C\u63D0\u793A\u3002\u7F29\u5C0F\u68C0\u67E5\u6807\u9898\u4E0E\u8DEF\u5F84\uFF0C\u539F\u5C3A\u5BF8\u6838\u5BF9\u8868\u5355\u3001\u7D20\u6750\u6BD4\u4F8B\u3001\u5DE5\u5177\u680F\u53CA\u5F02\u5E38\u53CD\u9988\u3002",
-    "\u6A2A\u5411\u6D41\u7A0B\u4ECE\u4FA7\u8FB9\u4E2D\u70B9\u8FDB\u5165\uFF0C\u7EB5\u5411\u6D41\u7A0B\u4ECE\u4E0A\u4E0B\u8FB9\u4E2D\u70B9\u8FDB\u5165\u3002\u5148\u7528 routing \u6838\u5BF9\u4E3B\u7EBF\u548C\u5206\u652F\uFF0C\u907F\u5F00\u6807\u9898\u3001\u65C1\u6CE8\u4E0E\u5176\u4ED6\u753B\u677F\uFF0C\u518D\u6309\u8BBE\u8BA1\u5E08\u793A\u4F8B\u590D\u6838\u5B9E\u9645\u6298\u70B9\u3002"
+    "\u6392\u7248\u524D\u6807\u660E\u771F\u5B9E\u5165\u53E3\u3001\u7ED3\u679C\u65B9\u4F4D\u548C\u5206\u652F\u7559\u767D\u3002\u4E3B\u7EBF\u5148\u884C\uFF0C\u80FD\u6C34\u5E73\u6216\u5782\u76F4\u76F4\u8FBE\u5C31\u6309\u5165\u53E3\u6295\u5F71\uFF0C\u51B2\u7A81\u65F6\u8C03\u6574\u65C1\u6CE8\u6216\u7ED3\u679C\u4F4D\u7F6E\u3002\u7528 routing \u89C4\u5212\uFF0C\u6309\u6837\u7EBF\u6838\u5BF9\u5B9E\u9645\u7EBF\u578B\u548C\u6298\u70B9\u3002"
   );
   const nodes = indexLayers(tree);
   for (const m of plan.modules) {
@@ -49536,318 +49921,6 @@ function verifyCopy(ticket, current, source) {
   };
 }
 
-// src/design/connector-routing.js
-function geometry(root) {
-  const boxes = /* @__PURE__ */ new Map();
-  function visit2(n, parent) {
-    if (n.visible === false || n.opacity === 0 || n.name?.includes("\u5E9F\u7A3F") || n.type === "CONNECTOR")
-      return;
-    const x = parent ? parent.x + (n.x ?? 0) : 0, y = parent ? parent.y + (n.y ?? 0) : 0;
-    const box = {
-      id: n.id,
-      type: n.type,
-      background: (n.type === "RECTANGLE" || n.type === "FRAME") && !n.children?.length,
-      x,
-      y,
-      right: x + (n.width ?? 0),
-      bottom: y + (n.height ?? 0),
-      parent,
-      children: []
-    };
-    boxes.set(n.id, box);
-    if (parent) parent.children.push(box);
-    for (const child of n.children ?? []) visit2(child, box);
-  }
-  visit2(root);
-  return boxes;
-}
-function ports(b) {
-  const x = (b.x + b.right) / 2, y = (b.y + b.bottom) / 2;
-  return { RIGHT: [b.right, y], LEFT: [b.x, y], BOTTOM: [x, b.bottom], TOP: [x, b.y] };
-}
-function outward(side, [x, y], [u, v]) {
-  return {
-    RIGHT: u > x && v === y,
-    LEFT: u < x && v === y,
-    BOTTOM: v > y && x === u,
-    TOP: v < y && x === u
-  }[side];
-}
-function segment([x, y], [u, v]) {
-  return { x: Math.min(x, u), right: Math.max(x, u), y: Math.min(y, v), bottom: Math.max(y, v) };
-}
-function intersects(a, b, gap) {
-  return a.x < b.right + gap && a.right > b.x - gap && a.y < b.bottom + gap && a.bottom > b.y - gap;
-}
-function lanes(start, end, boxes, gap, key, opposite) {
-  const mid = (start + end) / 2;
-  const choices = /* @__PURE__ */ new Set([mid]);
-  for (const b of boxes) {
-    choices.add(b[key] - gap);
-    choices.add(b[opposite] + gap);
-  }
-  return [...choices].sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid)).slice(0, 16);
-}
-function* detours(a, b, along, across, gap, vertical) {
-  const [x, y] = vertical ? [a[1], a[0]] : a;
-  const [u, v] = vertical ? [b[1], b[0]] : b;
-  const sign = Math.sign(u - x);
-  if (Math.abs(u - x) < 2 * gap) return;
-  const first = x + sign * gap;
-  const last = u - sign * gap;
-  const point = (p, q) => vertical ? [q, p] : [p, q];
-  const inner = along.filter((k) => (k - first) * sign > 0 && (last - k) * sign > 0);
-  for (const k of across) {
-    if (k === y || k === v) continue;
-    for (const [start, end] of [
-      [first, last],
-      ...inner.map((p) => [p, last]),
-      ...inner.map((p) => [first, p])
-    ]) {
-      if (start !== end)
-        yield [a, point(start, y), point(start, k), point(end, k), point(end, v), b];
-    }
-  }
-}
-function* candidates(a, b, xs, ys, gap, startSide, endSide) {
-  const [x, y] = a, [u, v] = b;
-  if (x === u || y === v) yield [a, b];
-  else {
-    yield [a, [u, y], b];
-    yield [a, [x, v], b];
-  }
-  if (y !== v) {
-    for (const k of xs) if (k !== x && k !== u) yield [a, [k, y], [k, v], b];
-  }
-  if (x !== u) {
-    for (const k of ys) if (k !== y && k !== v) yield [a, [x, k], [u, k], b];
-  }
-  if (startSide === "RIGHT" && endSide === "LEFT" && x < u || startSide === "LEFT" && endSide === "RIGHT" && x > u)
-    yield* detours(a, b, xs, ys, gap, false);
-  if (startSide === "BOTTOM" && endSide === "TOP" && y < v || startSide === "TOP" && endSide === "BOTTOM" && y > v)
-    yield* detours(a, b, ys, xs, gap, true);
-}
-function boardOf(node2) {
-  let board = node2;
-  for (let p = node2; p?.parent; p = p.parent) {
-    if (p.type === "FRAME") board = p;
-    if (p.parent.type === "SECTION" || p.parent.type === "PAGE") break;
-  }
-  return board;
-}
-function facingSide(source, target) {
-  const horizontal = source.right <= target.x ? "LEFT" : source.x >= target.right ? "RIGHT" : null;
-  const vertical = source.bottom <= target.y ? "TOP" : source.y >= target.bottom ? "BOTTOM" : null;
-  return horizontal && vertical ? null : horizontal || vertical;
-}
-function hugsEdge(s, box, gap) {
-  if (s.x === s.right) {
-    return (s.x <= box.x || s.x >= box.right) && s.y < box.bottom && s.bottom > box.y && Math.min(Math.abs(s.x - box.x), Math.abs(s.x - box.right)) < gap;
-  }
-  return (s.y <= box.y || s.y >= box.bottom) && s.x < box.right && s.right > box.x && Math.min(Math.abs(s.y - box.y), Math.abs(s.y - box.bottom)) < gap;
-}
-function obstacles(a, b) {
-  const ancestors = /* @__PURE__ */ new Set();
-  for (const box of [a, b]) for (let p = box.parent; p; p = p.parent) ancestors.add(p);
-  if (a === b || ancestors.has(a) || ancestors.has(b)) throw Error("INVALID_ROUTE_ENDPOINT");
-  const blocks = [];
-  function behind(child, p, endpoint) {
-    if (!child.background || child.x > endpoint.x || child.y > endpoint.y || child.right < endpoint.right || child.bottom < endpoint.bottom)
-      return false;
-    let branch = endpoint;
-    while (branch && branch.parent !== p) branch = branch.parent;
-    return branch && p.children.indexOf(child) < p.children.indexOf(branch);
-  }
-  for (const p of ancestors)
-    for (const child of p.children) {
-      if (child !== a && child !== b && !ancestors.has(child) && !behind(child, p, a) && !behind(child, p, b) && child.right > child.x && child.bottom > child.y)
-        blocks.push(child);
-    }
-  return blocks;
-}
-function browserGuide(boxes, viewport) {
-  const anchor2 = boxes.get(viewport.nodeId);
-  if (!anchor2 || anchor2.right <= anchor2.x || anchor2.bottom <= anchor2.y)
-    throw Error("ROUTE_ANCHOR_UNAVAILABLE: " + viewport.nodeId);
-  const sx = viewport.width / (anchor2.right - anchor2.x);
-  const sy = viewport.height / (anchor2.bottom - anchor2.y);
-  if (Math.abs(sx - sy) > 0.01 * Math.max(sx, sy))
-    throw Error("ROUTE_ANCHOR_MISMATCH: remeasure the full unrotated anchor in CSS pixels");
-  const screen = ([x, y]) => [
-    Math.round(viewport.x + (x - anchor2.x) * sx),
-    Math.round(viewport.y + (y - anchor2.y) * sy)
-  ];
-  return (a, b, plan) => {
-    const port = (box, point) => {
-      const center = [(box.x + box.right) / 2, (box.y + box.bottom) / 2];
-      const inset = Math.min(
-        0.75,
-        10 / (Math.hypot((point[0] - center[0]) * sx, (point[1] - center[1]) * sy) || 1)
-      );
-      return {
-        nodeId: box.id,
-        hover: screen(point.map((v, i) => v + (center[i] - v) * inset)),
-        snap: screen(point)
-      };
-    };
-    const start = port(a, plan.points[0]);
-    const end = port(b, plan.points.at(-1));
-    const small = [a, b].some(
-      (box) => Math.min((box.right - box.x) * sx, (box.bottom - box.y) * sy) < 16
-    );
-    return {
-      status: small ? "zoom-in" : "verify-snapping",
-      start,
-      end,
-      bends: plan.points.slice(1, -1).map(screen)
-    };
-  };
-}
-function planRoutes(tree, { steps, clearance = 12, viewport }, openings = []) {
-  const boxes = geometry(tree), reserved = [];
-  const guide = viewport && browserGuide(boxes, viewport);
-  const isReturn = overlayReturns([...openings, ...steps], (id2) => {
-    const box = boxes.get(id2);
-    return box && boardOf(box).id;
-  });
-  function endpoint(id2) {
-    const b = boxes.get(id2);
-    if (!b || b.x >= b.right || b.y >= b.bottom) throw Error("ROUTE_ENDPOINT_UNAVAILABLE: " + id2);
-    return b;
-  }
-  return steps.map(({ from, to }) => {
-    const a = endpoint(from), b = endpoint(to);
-    if (isReturn(from, to)) return { from, to, status: "note-only", reason: "overlay-return" };
-    const blocks = obstacles(a, b);
-    const source = boardOf(a), target = boardOf(b);
-    const side = source !== target && target === b ? facingSide(source, target) : null;
-    const nearby = [source, target, a, b, ...blocks, ...reserved];
-    const xs = lanes(
-      Math.min(source.right, b.right),
-      Math.max(source.x, b.x),
-      nearby,
-      clearance,
-      "x",
-      "right"
-    );
-    const ys = lanes(
-      Math.min(source.bottom, b.bottom),
-      Math.max(source.y, b.y),
-      nearby,
-      clearance,
-      "y",
-      "bottom"
-    );
-    let best, score = Infinity;
-    for (const [startMagnet, start] of Object.entries(ports(a)))
-      for (const [endMagnet, end] of Object.entries(ports(b))) {
-        if (side && endMagnet !== side) continue;
-        for (const points of candidates(start, end, xs, ys, clearance, startMagnet, endMagnet)) {
-          if (!outward(startMagnet, start, points[1]) || !outward(endMagnet, end, points.at(-2)))
-            continue;
-          const segments2 = points.slice(1).map((p, i) => segment(points[i], p));
-          if (segments2.some((s) => intersects(s, a, 0) || intersects(s, b, 0))) continue;
-          const blocked = blocks.filter(
-            (block) => segments2.some((s) => intersects(s, block, clearance))
-          );
-          if (source !== target) {
-            for (const board of [source, target])
-              if (segments2.some((s) => hugsEdge(s, board, clearance))) blocked.push(board);
-          }
-          const conflicts = reserved.filter(
-            (line) => segments2.some((s) => intersects(s, line, clearance / 2))
-          );
-          const length = segments2.reduce((sum, s) => sum + (s.right - s.x) + (s.bottom - s.y), 0);
-          const cost = blocked.length * 1e9 + conflicts.length * 1e6 + length + clearance * 4 * (points.length - 2);
-          if (cost >= score) continue;
-          score = cost;
-          best = {
-            startMagnet,
-            endMagnet,
-            points,
-            segments: segments2,
-            obstacles: blocked.map((o) => o.id),
-            conflicts: [...new Set(conflicts.map((l) => l.step))]
-          };
-          if (cost === length && points.length === 2) break;
-        }
-      }
-    if (!best) return { from, to, status: "adjust-layout" };
-    const { segments, ...plan } = best;
-    const status = plan.obstacles.length || plan.conflicts.length ? "adjust-layout" : "suggested";
-    if (status === "suggested")
-      reserved.push(...segments.map((s) => ({ ...s, step: from + " \u2192 " + to })));
-    const [x, y] = plan.points[0], [u, v] = plan.points.at(-1);
-    const align = plan.points.length === 4 && Math.abs(y - v) > 0 && Math.abs(y - v) < 1 ? { axis: "y", delta: y - v } : plan.points.length === 4 && Math.abs(x - u) > 0 && Math.abs(x - u) < 1 ? { axis: "x", delta: x - u } : null;
-    return {
-      from,
-      to,
-      status,
-      ...plan,
-      ...align ? { alignTarget: align } : {},
-      ...guide && status === "suggested" && !align ? { browser: guide(a, b, plan) } : {}
-    };
-  });
-}
-
-// src/design/connector-style.js
-var nativeFields = ["connectorStartStrokeCap", "connectorEndStrokeCap", "connectorLineType"];
-var required2 = ["stroke", "strokeWeight", "opacity", "dashPattern"];
-var styleSchema = layerPropsSchema.pick({ stroke: true, strokeWeight: true, opacity: true }).required().extend({
-  dashPattern: external_exports.array(external_exports.number().positive().max(1e3)).max(16),
-  ...Object.fromEntries(
-    nativeFields.map((k) => [
-      k,
-      external_exports.string().regex(/^[A-Z][A-Z0-9_]*$/).max(64).optional()
-    ])
-  )
-});
-function extract(node2) {
-  if (node2.type !== "CONNECTOR") throw Error("CONNECTOR_REFERENCE_REQUIRED: " + node2.id);
-  const paints = Array.isArray(node2.strokes) ? node2.strokes.filter((p) => p.visible !== false && p.opacity !== 0) : [];
-  const [paint] = paints;
-  const values = {};
-  if (paints.length === 1 && paint.type === "SOLID" && paint.color) {
-    values.stroke = "#" + ["r", "g", "b"].map(
-      (k) => Math.round(paint.color[k] * 255).toString(16).padStart(2, "0")
-    ).join("").toUpperCase();
-    values.opacity = (node2.opacity ?? 1) * (paint.opacity ?? 1);
-  }
-  for (const key of ["strokeWeight", "dashPattern", ...nativeFields])
-    if (node2[key] != null && node2[key] !== "MIXED") values[key] = node2[key];
-  return values;
-}
-function resolveConnectorStyle({ designer, standard }, read) {
-  const style = {}, sources = {};
-  function take(ref, kind, fields) {
-    const values = extract(read(ref, kind));
-    for (const field of fields ?? Object.keys(values)) {
-      if (values[field] === void 0) throw Error("STANDARD_STYLE_UNREADABLE: " + field);
-      style[field] = values[field];
-      sources[field] = { kind, nodeId: ref.nodeId, revision: ref.revision };
-    }
-  }
-  if (designer) take(designer, "designer");
-  if (standard) take(standard, "standard", standard.fields);
-  const missing = required2.filter((k) => style[k] === void 0);
-  if (missing.length) throw Error("CONNECTOR_STYLE_INCOMPLETE: " + missing.join(", "));
-  return {
-    values: styleSchema.parse(style),
-    sources,
-    visualCheck: nativeFields.filter((k) => style[k] === void 0)
-  };
-}
-function styledConnector(op, report) {
-  const { stroke, strokeWeight, opacity, dashPattern, ...nativeStyle } = report.values;
-  const { styleFrom, ...rest } = op;
-  return {
-    ...rest,
-    props: { ...op.props, stroke, strokeWeight, opacity },
-    dashPattern,
-    nativeStyle
-  };
-}
-
 // src/project/inspect-project.js
 var import_yaml = __toESM(require_dist2(), 1);
 import { readFile as readFile2, readdir, realpath, stat, lstat } from "node:fs/promises";
@@ -50705,7 +50778,15 @@ var DesignService = class _DesignService {
           /* @__PURE__ */ new Set([...s.previews, ...browser.keys()]),
           Boolean(draft),
           this.hasReference(s),
-          draftOpenings(draft)
+          draftOpenings(draft),
+          (input2, connectorId) => {
+            for (const ref of [input2.standard, input2.designer].filter(Boolean)) {
+              const source = this.session(ref.scopeToken);
+              if (source.scope.documentIdentity === s.scope.documentIdentity && ref.nodeId === connectorId)
+                throw Error("CONNECTOR_SELF_REFERENCE");
+            }
+            return this.connectorStyle(input2);
+          }
         );
         if (browser.size) result.visualReview.browserPreviewReports = [...browser.values()];
         if (visualReview.nativeAnnotations?.length)
@@ -50995,7 +51076,7 @@ register(
       ),
       steps: external_exports.array(external_exports.object({ from: nodeIdSchema, to: nodeIdSchema, opensOverlay }).strict()).min(1).max(50)
     }).strict().optional().describe(
-      "\u6309\u4E3B\u7EBF\u3001\u5206\u652F\u987A\u5E8F\u4F20\u771F\u5B9E\u63A7\u4EF6\u4E0E\u7ED3\u679C ID\u3002\u6253\u5F00\u5F39\u7A97\u6807 opensOverlay\u3002note-only \u53EA\u5199\u65C1\u6CE8\uFF0C\u52FF\u521B\u5EFA\u8FDE\u63A5\u7EBF\u3002\u6309\u76F8\u5BF9\u7ED1\u5B9A\u6839\u7684 points \u8C03\u6574\u6298\u70B9\u3002adjust-layout \u65F6\u5148\u79FB\u52A8\u65C1\u6CE8\u6216\u8C03\u6574\u753B\u677F\u7559\u767D\u518D\u91CD\u7B97\u3002"
+      "\u6309\u4E3B\u7EBF\u3001\u5206\u652F\u987A\u5E8F\u4F20\u771F\u5B9E\u63A7\u4EF6\u4E0E\u7ED3\u679C ID\u3002\u6253\u5F00\u5F39\u7A97\u6807 opensOverlay\u3002note-only \u53EA\u5199\u65C1\u6CE8\u3002canvas-point \u7528 viewport \u6362\u7B97\u7684\u753B\u5E03\u843D\u70B9\uFF0C\u4E0D\u80FD\u7528\u8FB9\u4E2D\u70B9\u66FF\u4EE3\u3002adjust-layout \u5148\u8C03\u6574\u5E03\u5C40\u518D\u91CD\u7B97\u3002"
     ),
     page: external_exports.object({
       nodeId: nodeIdSchema.optional(),
@@ -51056,7 +51137,7 @@ register(
 );
 register(
   "pixso_audit",
-  "\u9010\u6A21\u5757\u6838\u9A8C\u5B9E\u9645\u753B\u677F\u3001\u8FDE\u7EBF\u3001\u63A7\u4EF6\u6CE8\u91CA\u548C\u4EE3\u8868\u622A\u56FE\u3002\u4EC5\u6280\u672F\u95EE\u9898\u53EF\u7528 deferReason \u6682\u5B58\uFF0C\u6309 current \u56DE\u8865\u3002\u6B63\u5F0F\u4EA4\u4ED8\u987B\u590D\u6838\u6240\u6709\u6A21\u5757\u7684\u8BC1\u636E\u3002",
+  "\u9010\u6A21\u5757\u6838\u9A8C\u5B9E\u9645\u753B\u677F\u3001\u8FDE\u7EBF\u3001\u63A7\u4EF6\u6CE8\u91CA\u548C\u4EE3\u8868\u622A\u56FE\u3002\u9996\u7A3F\u8FDE\u7EBF\u9010\u6761\u63D0\u4EA4 steps[].styleFrom\uFF0C\u6838\u5BF9\u865A\u5B9E\u3001\u7BAD\u5934\u548C\u5B9E\u9645\u6298\u70B9\u3002\u4EC5\u6280\u672F\u95EE\u9898\u53EF\u7528 deferReason \u6682\u5B58\uFF0C\u6309 current \u56DE\u8865\u3002",
   {
     scopeToken: nodeIdSchema,
     projectRoot: external_exports.string().optional(),

@@ -110,3 +110,92 @@ test('insufficient approach space requires layout adjustment instead of an edge-
   const [route] = planRoutes(panel, { steps: [{ from: 'a', to: 'b' }], clearance: 12 });
   assert.equal(route.status, 'adjust-layout');
 });
+
+test('问答弹窗按按钮高度直达，浏览器悬停点与落点保持同高', () => {
+  const board = box('list', 100, 208, 1920, 1080, [box('add', 1744, 248, 128, 40)]);
+  const form = box('form', 2820, 208, 1920, 1080);
+  const note = box('tip', 2400, 530, 360, 110, [], 'INSTANCE');
+  const root = box('qa', 0, 0, 4800, 1600, [board, note, form], 'SECTION');
+  const [route] = planRoutes(root, {
+    steps: [{ from: 'add', to: 'form', opensOverlay: true }],
+    viewport: { nodeId: 'qa', x: 10, y: 20, width: 2400, height: 800 },
+  });
+  assert.equal(route.status, 'suggested');
+  assert.equal(route.placement, 'canvas-point');
+  assert.equal(route.endMagnet, undefined);
+  assert.deepEqual(route.points, [
+    [1972, 476],
+    [2820, 476],
+  ]);
+  assert.deepEqual(route.browser.end.snap, [1420, 258]);
+  assert.deepEqual(route.browser.end.hover, [1430, 258]);
+  assert.deepEqual(route.browser.bends, []);
+});
+
+test('清单分支可垂直进入，卡片和旁注封住通道时要求调整布局', () => {
+  const check = box('check', 230, 90, 20, 20);
+  const list = box('list', 0, 0, 900, 400, [box('new', 790, 45, 90, 30), check]);
+  const edit = box('edit', 1100, 0, 900, 400);
+  const bulk = box('bulk', 0, 630, 900, 400);
+  const root = box('products', 0, 0, 2200, 1100, [list, edit, bulk], 'SECTION');
+  const run = () =>
+    planRoutes(root, {
+      steps: [
+        { from: 'new', to: 'edit' },
+        { from: 'check', to: 'bulk' },
+      ],
+    });
+  const [main, branch] = run();
+  assert.deepEqual(main.points, [
+    [880, 60],
+    [1100, 60],
+  ]);
+  assert.deepEqual(branch.points, [
+    [240, 110],
+    [240, 630],
+  ]);
+  list.children.push(box('left', 0, 80, 225, 260), box('right', 255, 80, 635, 260));
+  root.children.push(box('note', 0, 435, 900, 120, [], 'INSTANCE'));
+  const around = run()[1];
+  assert.equal(around.status, 'suggested');
+  assert.ok(
+    around.points.every(([x, y]) => x >= 0 && x <= root.width && y >= 0 && y <= root.height),
+  );
+  assert.ok(around.points.some(([x]) => x >= 912));
+  root.children.at(-1).width = root.width;
+  const blocked = run()[1];
+  assert.equal(blocked.status, 'adjust-layout');
+  assert.ok(blocked.obstacles.length);
+  assert.equal(blocked.browser, undefined);
+});
+
+test('同组平行线留足间距，不把贴近主线的路径当作直达', () => {
+  const list = box('list', 0, 0, 500, 300, [box('a', 460, 40, 30, 2), box('b', 460, 52, 30, 2)]);
+  const right = box('detail', 850, 0, 500, 300);
+  const root = box('root', 0, 0, 1500, 500, [list, right], 'SECTION');
+  const [a, b] = planRoutes(root, {
+    steps: [
+      { from: 'a', to: 'detail' },
+      { from: 'b', to: 'detail' },
+    ],
+    clearance: 9,
+  });
+  assert.deepEqual(a.points, [
+    [490, 41],
+    [850, 41],
+  ]);
+  assert.deepEqual(b.points, [
+    [490, 53],
+    [850, 53],
+  ]);
+  list.children[1].x = 390;
+  const [main, branch] = planRoutes(root, {
+    steps: [
+      { from: 'a', to: 'detail' },
+      { from: 'b', to: 'detail' },
+    ],
+    clearance: 13,
+  });
+  assert.equal(main.points.length, 2);
+  assert.ok(branch.status === 'adjust-layout' || branch.points.length > 2);
+});

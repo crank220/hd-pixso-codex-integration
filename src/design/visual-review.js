@@ -1,3 +1,5 @@
+import { compareConnectorStyle } from './connector-style.js';
+import { planRoutes } from './connector-routing.js';
 import { searchLibrary } from '../library/catalog.js';
 import { overlayReturns } from './overlay-returns.js';
 const annotationKeys = new Set(
@@ -85,6 +87,7 @@ export function reviewDesign(
   initialDraft = false,
   hasReferenceScope = false,
   openings = [],
+  getConnectorStyle,
 ) {
   const targets = indexLayers(tree),
     issues = [],
@@ -190,8 +193,27 @@ export function reviewDesign(
     )
       issues.push({ rule: 'missing-overlay-opening', from, to });
   }
-  const usedConnectors = new Set();
-  for (const { action, from, to, connectorId } of plan.steps ?? []) {
+  const usedConnectors = new Set(),
+    connectorStyleReports = [];
+  // 同组重算可直达的路径。不可见或尺寸不全的端点仍走原有检查。
+  const usable = (id) => {
+    const item = targets.get(id);
+    return item && !item.hidden && item.node.width > 0 && item.node.height > 0;
+  };
+  const drawn = initialDraft
+    ? (plan.steps ?? []).filter(
+        (s) =>
+          s.connectorId &&
+          targets.get(s.connectorId)?.node.type === 'CONNECTOR' &&
+          s.from !== s.to &&
+          usable(s.from) &&
+          usable(s.to) &&
+          (!boards.size || owningBoard(s.from) !== owningBoard(s.to)),
+      )
+    : [];
+  const routes = drawn.length ? planRoutes(tree, { steps: drawn }, openings) : [];
+  const routeById = new Map(drawn.map((step, i) => [step.connectorId, routes[i]]));
+  for (const { action, from, to, connectorId, styleFrom } of plan.steps ?? []) {
     check(from, action);
     check(to, action);
     const detail = { action, from, to, connectorId };
@@ -222,6 +244,25 @@ export function reviewDesign(
     }
     if (usedConnectors.has(connectorId)) issues.push({ rule: 'step-connector-reused', ...detail });
     usedConnectors.add(connectorId);
+    if (styleFrom && getConnectorStyle) {
+      const expected = getConnectorStyle(styleFrom, connectorId);
+      const comparison = compareConnectorStyle(node, expected);
+      connectorStyleReports.push({ connectorId, expected: expected.values, ...comparison });
+      if (comparison.mismatches.length)
+        issues.push({ rule: 'connector-style-mismatch', ...detail, fields: comparison.mismatches });
+    } else if (initialDraft) issues.push({ rule: 'connector-style-source-required', ...detail });
+    const route = routeById.get(connectorId);
+    if (route?.status === 'suggested' && route.points.length === 2) {
+      const [[, y], [, v]] = route.points;
+      const across = y === v ? node.height : node.width;
+      if (across > Math.max(2, (node.strokeWeight ?? 1) * 2))
+        issues.push({
+          rule: 'unnecessary-connector-bend',
+          ...detail,
+          expected: route.points,
+          across,
+        });
+    }
     // 只核对宿主提供的端点，缺少字段时不推断绑定状态。
     if (
       from === to ||
@@ -287,6 +328,7 @@ export function reviewDesign(
   }
   return {
     comparisons,
+    ...(connectorStyleReports.length && { connectorStyleReports }),
     issues,
     representatives: plan.representatives,
     status: issues.length ? 'needs-correction' : 'requires-visual-review',

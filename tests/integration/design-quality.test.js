@@ -130,6 +130,23 @@ test('connector samples combine explicit standard fields with same-purpose desig
   assert.equal(wire.connectorEndStrokeCap, 'ARROW_LINES');
   assert.equal(wire.connectorLineType, 'ELBOWED');
   assert.equal(wire.connectorEnd.endpointNodeId, end.id);
+
+  const inspect = async () => {
+    await service.read({ scopeToken: dest.scopeToken });
+    await service.preview({ scopeToken: dest.scopeToken, nodeId: '1:2' });
+    const visualReview = visualReviewSchema.parse({
+      representatives: ['1:2'],
+      steps: [{ action: '查看', from: '1:3', to: end.id, connectorId: wire.id, styleFrom }],
+    });
+    return (await service.audit({ scopeToken: dest.scopeToken, visualReview })).visualReview;
+  };
+  assert.deepEqual((await inspect()).issues, []);
+  wire.dashPattern = [];
+  wire.opacity = 0.34;
+  const mismatch = await inspect();
+  assert.equal(mismatch.issues[0].rule, 'connector-style-mismatch');
+  assert.deepEqual(mismatch.issues[0].fields.sort(), ['dashPattern', 'opacity']);
+  assert.deepEqual(mismatch.connectorStyleReports[0].expected.dashPattern, [6, 3]);
 });
 
 test('connector style reads flag unavailable arrows and reject missing or hidden samples', async () => {
@@ -1549,8 +1566,76 @@ test('native control annotations block delivery until the right control is check
   assert.equal(final.visualReview.nativeAnnotationReports.length, 2);
 });
 
+test('首稿实际连线沿画板向下折时，审计指出可直达的落点', () => {
+  const tree = {
+    id: 'section',
+    type: 'SECTION',
+    width: 4800,
+    height: 1400,
+    children: [
+      {
+        id: 'list',
+        type: 'FRAME',
+        x: 100,
+        y: 208,
+        width: 1920,
+        height: 1080,
+        children: [{ id: 'add', type: 'FRAME', x: 1744, y: 248, width: 128, height: 40 }],
+      },
+      { id: 'form', type: 'FRAME', x: 2820, y: 208, width: 1920, height: 1080 },
+      {
+        id: 'line',
+        type: 'CONNECTOR',
+        x: 1972,
+        y: 476,
+        width: 848,
+        height: 272,
+        strokeWeight: 2,
+        dashPattern: [6, 3],
+      },
+    ],
+  };
+  const review = () =>
+    reviewDesign(
+      tree,
+      {
+        representatives: ['section'],
+        steps: [
+          { action: '新建问答', from: 'add', to: 'form', connectorId: 'line', styleFrom: {} },
+        ],
+      },
+      undefined,
+      new Set(['section']),
+      true,
+      true,
+      [],
+      () => ({ values: { dashPattern: [6, 3] }, visualCheck: [] }),
+    );
+  const result = review();
+  assert.equal(result.issues[0].rule, 'unnecessary-connector-bend');
+  assert.deepEqual(result.issues[0].expected, [
+    [1972, 476],
+    [2820, 476],
+  ]);
+  tree.children[2].height = 0;
+  assert.deepEqual(review().issues, []);
+});
+
 test('a missing line stays pending across modules but unreadable endpoints allow delivery', async () => {
   const { service, apply, pixso, ref, refScope, frame } = await setupInitialDraft();
+  const sample = {
+    type: 'CONNECTOR',
+    strokes: [{ type: 'SOLID', color: { r: 0, g: 0.3, b: 1 } }],
+    strokeWeight: 2,
+    dashPattern: [6, 3],
+  };
+  const referenceLine = frame(sample);
+  const styleFrom = {
+    designer: reference(
+      await service.begin({ kind: 'reference', rootId: referenceLine.id }),
+      referenceLine.id,
+    ),
+  };
   const scope = await service.begin({ initialDraft: true });
   const names = ['问答', '产品'];
   const rule = noteRule(['ref-a', 'ref-b', 'ref-c'], names);
@@ -1588,10 +1673,17 @@ test('a missing line stays pending across modules but unreadable endpoints allow
     if (name === names[0]) {
       const control = frame({ width: 60 }, board);
       const form = frame({ x: 450 }, section);
-      const line = frame({ type: 'CONNECTOR' }, section);
+      const line = frame({ ...sample, height: 0, width: 390 }, section);
       layout.boards.push({ boardId: form.id, noteIds: [] });
       visualReview.steps = [
-        { action: '新建', from: control.id, to: form.id, connectorId: line.id, opensOverlay: true },
+        {
+          action: '新建',
+          from: control.id,
+          to: form.id,
+          connectorId: line.id,
+          styleFrom,
+          opensOverlay: true,
+        },
       ];
       evidence.steps = visualReview.steps;
     }
@@ -1622,7 +1714,11 @@ test('a missing line stays pending across modules but unreadable endpoints allow
   const finish = (steps) =>
     service.audit({ scopeToken, deliveryReview: true, visualReview: { ...evidence, steps } });
   await assert.rejects(finish([]), /pending-connector-required/);
+  const missingStyle = { ...evidence.steps[0] };
+  delete missingStyle.styleFrom;
+  await assert.rejects(finish([missingStyle]), /connector-style-source-required/);
   const complete = await finish(evidence.steps);
+
   assert.deepEqual(complete.visualReview.issues, []);
   assert.equal(complete.annotationPlan.current, null);
   assert.equal(complete.annotationPlan.modules[0].pendingConnectors, undefined);

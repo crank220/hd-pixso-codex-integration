@@ -742,6 +742,17 @@ export class DesignService {
           Boolean(draft),
           this.hasReference(s),
           draftOpenings(draft),
+          (input, connectorId) => {
+            for (const ref of [input.standard, input.designer].filter(Boolean)) {
+              const source = this.session(ref.scopeToken);
+              if (
+                source.scope.documentIdentity === s.scope.documentIdentity &&
+                ref.nodeId === connectorId
+              )
+                throw Error('CONNECTOR_SELF_REFERENCE');
+            }
+            return this.connectorStyle(input);
+          },
         );
         if (browser.size) result.visualReview.browserPreviewReports = [...browser.values()];
         if (visualReview.nativeAnnotations?.length)

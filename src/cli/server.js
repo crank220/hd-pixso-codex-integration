@@ -197,7 +197,7 @@ register(
       .strict()
       .optional()
       .describe(
-        '按主线、分支顺序传真实控件与结果 ID。打开弹窗标 opensOverlay。note-only 只写旁注，勿创建连接线。按相对绑定根的 points 调整折点。adjust-layout 时先移动旁注或调整画板留白再重算。',
+        '按主线、分支顺序传真实控件与结果 ID。打开弹窗标 opensOverlay。note-only 只写旁注。canvas-point 用 viewport 换算的画布落点，不能用边中点替代。adjust-layout 先调整布局再重算。',
       ),
     page: z
       .object({
@@ -268,7 +268,7 @@ register(
 );
 register(
   'pixso_audit',
-  '逐模块核验实际画板、连线、控件注释和代表截图。仅技术问题可用 deferReason 暂存，按 current 回补。正式交付须复核所有模块的证据。',
+  '逐模块核验实际画板、连线、控件注释和代表截图。首稿连线逐条提交 steps[].styleFrom，核对虚实、箭头和实际折点。仅技术问题可用 deferReason 暂存，按 current 回补。',
   {
     scopeToken: id,
     projectRoot: z.string().optional(),
