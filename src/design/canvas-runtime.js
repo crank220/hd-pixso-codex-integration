@@ -58,6 +58,8 @@ export async function canvasRuntime(input) {
     'layoutMode',
     'primaryAxisSizingMode',
     'counterAxisSizingMode',
+    'primaryAxisAlignItems',
+    'counterAxisAlignItems',
     'layoutGrow',
     'layoutAlign',
     'paddingLeft',
@@ -89,10 +91,55 @@ export async function canvasRuntime(input) {
   // revision 覆盖完整子树与混合文字样式；超过 12000 节点或 6 MB 时要求缩小范围。
   function snapshot(root) {
     let count = 0;
-    function visit(n, depth) {
+    const warnings = [];
+    const resources = new Map();
+    function dependency(kind, id, lookup) {
+      const cacheKey = kind + ':' + id;
+      if (!resources.has(cacheKey)) {
+        let value = null;
+        try {
+          const resource = lookup(id);
+          if (resource?.key && resource.name && resource.id === id)
+            value = {
+              id,
+              key: resource.key,
+              name: resource.name,
+              ...(kind === 'style'
+                ? { type: resource.type }
+                : { resolvedType: resource.resolvedType }),
+            };
+        } catch {
+          // 宿主不提供查询或无权读取时，仅报告未解析，不能按名称猜测。
+        }
+        resources.set(cacheKey, value);
+      }
+      return resources.get(cacheKey);
+    }
+    function visit(n, depth, excluded = false) {
       if (++count > 12000 || depth > 80) fail('SCOPE_TOO_LARGE', 'Bind a smaller frame');
       const row = { id: n.id, type: n.type, parentId: n.parent?.id ?? null };
-      for (const f of fields) if (n[f] !== undefined) row[f] = plain(n[f]);
+      for (const f of fields) {
+        // 部分导入的 SVG 文本在读取字距时由宿主抛错。保留缺失标记参与版本比较。
+        try {
+          const value = n[f];
+          if (value !== undefined) row[f] = plain(value);
+        } catch (error) {
+          if (f !== 'letterSpacing') throw error;
+          row.unreadableFields = [f];
+          warnings.push({ nodeId: n.id, field: f });
+        }
+      }
+      if (n.type === 'CONNECTOR') {
+        for (const field of [
+          'dashPattern',
+          'connectorStart',
+          'connectorEnd',
+          'connectorStartStrokeCap',
+          'connectorEndStrokeCap',
+          'connectorLineType',
+        ])
+          if (n[field] !== undefined) row[field] = plain(n[field]);
+      }
       if (
         n.type === 'TEXT' &&
         (n.fontName === api.mixed || n.fontSize === api.mixed || n.fills === api.mixed)
@@ -107,13 +154,41 @@ export async function canvasRuntime(input) {
         row.componentProperties = plain(n.componentProperties);
         row.variantProperties = plain(n.variantProperties);
       }
-      if (n.children) row.children = n.children.map((c) => visit(c, depth + 1));
+      excluded ||= row.visible === false || row.opacity === 0 || row.name?.includes('废稿');
+      if (!excluded) {
+        const component =
+          n.type === 'INSTANCE' ? n.mainComponent : n.type === 'COMPONENT' ? n : null;
+        if (component?.key && component.name)
+          row.componentSource = {
+            id: component.id,
+            key: component.key,
+            name: component.name,
+            variantProperties: plain(component.variantProperties) || {},
+          };
+        for (const slot of ['fill', 'stroke', 'text', 'effect', 'grid']) {
+          const id = row[slot + 'StyleId'];
+          if (!id) continue;
+          row.styleSources ??= {};
+          row.styleSources[slot] =
+            typeof id === 'string' && id !== 'MIXED'
+              ? dependency('style', id, (key) => api.getStyleById?.(key))
+              : null;
+        }
+        const bound = row.boundVariables?.visible;
+        if (bound && (!Array.isArray(bound) || bound.length)) {
+          const id = Array.isArray(bound) ? bound.length === 1 && bound[0]?.id : bound.id;
+          row.visibilitySource = id
+            ? dependency('variable', id, (key) => api.variables?.getVariableById?.(key))
+            : null;
+        }
+      }
+      if (n.children) row.children = n.children.map((c) => visit(c, depth + 1, excluded));
       return row;
     }
     const tree = visit(root, 0),
       state = JSON.stringify(tree);
     if (state.length > 6_000_000) fail('SCOPE_TOO_LARGE', 'Snapshot exceeds 6 MB');
-    return { tree, state, nodeCount: count };
+    return { tree, state, nodeCount: count, warnings };
   }
   const summarize = (n) => ({
     id: n.id,
@@ -143,6 +218,7 @@ export async function canvasRuntime(input) {
       components = [];
     let visited = 0;
     function walk(n, depth) {
+      if (n.name?.includes('废稿')) return;
       if (++visited > 16000 || depth > 80)
         fail('SCOPE_TOO_LARGE', 'Read a smaller standards frame');
       if (n.type === 'TEXT') texts.push({ id: n.id, text: n.characters });
@@ -152,6 +228,7 @@ export async function canvasRuntime(input) {
     walk(root, 0);
     return {
       documentName: api.root.name,
+      fileKey: api.fileKey || null,
       node: summarize(root),
       texts,
       components,
@@ -183,7 +260,21 @@ export async function canvasRuntime(input) {
   const root = get(scope.rootId);
   if (!root || !inside(root, page)) fail('SCOPE_REMOVED');
   const before = snapshot(root);
-  if (input.action === 'open' || input.action === 'read') return { scope, ...before };
+  if (
+    ['audit', 'preview'].includes(input.action) &&
+    input.expectedState !== undefined &&
+    input.expectedState !== before.state
+  )
+    fail('STALE_REVISION', 'Refresh the design before visual review');
+  if (input.action === 'open' || input.action === 'read') {
+    const ancestors = [];
+    let protectedParent = false;
+    for (let p = root.parent; p && p.type !== 'DOCUMENT'; p = p.parent) {
+      ancestors.push(p.id);
+      if (['INSTANCE', 'COMPONENT', 'COMPONENT_SET'].includes(p.type)) protectedParent = true;
+    }
+    return { scope, ancestors, protectedParent, ...before };
+  }
   if (input.action === 'preview') {
     const n = input.nodeId ? get(input.nodeId) : root;
     if (!n || !inside(n, root)) fail('OUT_OF_SCOPE');
@@ -214,8 +305,50 @@ export async function canvasRuntime(input) {
       searchedDepth: input.depth || 3,
     };
   }
+  // 只导出已由服务按快照核对过的图片 hash；Pixso 沙箱没有 btoa，需自行编码。
+  if (input.action === 'images') {
+    const B = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const encode = (u8) => {
+      const parts = [];
+      let s = '',
+        i = 0;
+      for (; i + 2 < u8.length; i += 3) {
+        const n = (u8[i] << 16) | (u8[i + 1] << 8) | u8[i + 2];
+        s += B[n >> 18] + B[(n >> 12) & 63] + B[(n >> 6) & 63] + B[n & 63];
+        if (s.length > 65536) {
+          parts.push(s);
+          s = '';
+        }
+      }
+      if (i < u8.length) {
+        const n = (u8[i] << 16) | ((u8[i + 1] || 0) << 8);
+        s += B[n >> 18] + B[(n >> 12) & 63] + (i + 1 < u8.length ? B[(n >> 6) & 63] : '=') + '=';
+      }
+      parts.push(s);
+      return parts.join('');
+    };
+    const images = [];
+    for (const hash of input.hashes) {
+      const image = api.getImageByHash?.(hash);
+      if (!image) {
+        images.push({ imageHash: hash, status: 'unavailable' });
+        continue;
+      }
+      try {
+        const bytes = await image.getBytesAsync();
+        images.push({ imageHash: hash, status: 'exported', data: encode(bytes) });
+      } catch (e) {
+        images.push({ imageHash: hash, status: 'unavailable', detail: String(e).slice(0, 200) });
+      }
+    }
+    return { images };
+  }
   if (input.action === 'audit') {
-    const problems = [],
+    const problems = before.warnings.map(({ nodeId, field }) => ({
+        nodeId,
+        rule: 'unreadable-property',
+        message: field,
+      })),
       fonts = new Set();
     function walk(n) {
       if (n.hasMissingFont)
@@ -315,6 +448,15 @@ export async function canvasRuntime(input) {
   if (!Array.isArray(operations) || !operations.length || operations.length > 50)
     fail('INVALID_BATCH');
   const allowed = new Set([
+    'primaryAxisSizingMode',
+    'counterAxisSizingMode',
+    'primaryAxisAlignItems',
+    'counterAxisAlignItems',
+    'layoutGrow',
+    'layoutAlign',
+    'lineHeight',
+    'imageFill',
+    'effects',
     'name',
     'text',
     'x',
@@ -377,6 +519,8 @@ export async function canvasRuntime(input) {
   }
   // 修改主组件可能联动范围之外的实例，因此即便主组件位于范围内也只读。
   function writable(n) {
+    if (n.type === 'TEXT' && before.warnings.some((w) => w.nodeId === n.id))
+      fail('UNREADABLE_TEXT_STYLE', n.id + '.letterSpacing');
     for (let p = n; p; p = p.parent)
       if (['COMPONENT', 'COMPONENT_SET'].includes(p.type))
         fail('COMPONENT_DEFINITION_READ_ONLY', 'Use an instance to avoid changing other pages');
@@ -386,9 +530,70 @@ export async function canvasRuntime(input) {
     )
       fail('MIXED_TEXT_UPDATE_UNSUPPORTED', 'Reuse as-is or edit separate text layers');
   }
+  const imagePaints = new Map();
+  const importedImages = new Map(Object.entries(input.images || {}));
+  const layoutOptions = {
+    primaryAxisSizingMode: ['AUTO', 'FIXED'],
+    counterAxisSizingMode: ['AUTO', 'FIXED'],
+    primaryAxisAlignItems: ['MIN', 'MAX', 'CENTER', 'SPACE_BETWEEN'],
+    counterAxisAlignItems: ['MIN', 'MAX', 'CENTER'],
+    layoutGrow: [0, 1],
+    layoutAlign: ['INHERIT', 'STRETCH'],
+  };
   function validateProps(props, nodeType) {
     for (const [key, value] of Object.entries(props)) {
       if (!allowed.has(key)) fail('INVALID_PROPERTY', key);
+      if (layoutOptions[key] && !layoutOptions[key].includes(value)) fail('INVALID_LAYOUT', key);
+      if (key.startsWith('primaryAxis') || key.startsWith('counterAxis')) {
+        if (!['FRAME', 'INSTANCE'].includes(nodeType)) fail('LAYOUT_CONTAINER_REQUIRED', key);
+      }
+      if (key === 'lineHeight') {
+        if (nodeType !== 'TEXT') fail('TEXT_REQUIRED');
+        if (
+          value?.unit !== 'AUTO' &&
+          (!['PIXELS', 'PERCENT'].includes(value?.unit) ||
+            !Number.isFinite(value.value) ||
+            value.value <= 0 ||
+            value.value > 2000)
+        )
+          fail('INVALID_LINE_HEIGHT');
+      }
+      if (key === 'imageFill') {
+        if (props.fill !== undefined || !['FIT', 'FILL'].includes(value?.scaleMode))
+          fail('INVALID_IMAGE_FILL');
+        let imageHash;
+        if (value.imageHash !== undefined) {
+          // 服务端已解析内置占位图或本次会话的参考图，按批次传入去重后的图片字节。
+          if (!importedImages.has(value.imageHash)) fail('IMAGE_IMPORT_REQUIRED', value.imageHash);
+          imageHash = value.imageHash;
+        } else {
+          const source = resolve(value.sourceId);
+          const paint =
+            Array.isArray(source.fills) &&
+            source.fills.find((p) => p.type === 'IMAGE' && p.visible !== false && p.imageHash);
+          if (!paint) fail('IMAGE_REQUIRED', value.sourceId);
+          imageHash = paint.imageHash;
+        }
+        imagePaints.set(value, { type: 'IMAGE', imageHash, scaleMode: value.scaleMode });
+      }
+      if (
+        key === 'effects' &&
+        (!Array.isArray(value) ||
+          value.length > 8 ||
+          value.some(
+            (e) =>
+              !['DROP_SHADOW', 'INNER_SHADOW'].includes(e?.type) ||
+              !Number.isFinite(e.radius) ||
+              e.radius < 0 ||
+              e.radius > 1000 ||
+              !Number.isFinite(e.offset?.x) ||
+              !Number.isFinite(e.offset?.y) ||
+              ['r', 'g', 'b', 'a'].some(
+                (k) => !Number.isFinite(e.color?.[k]) || e.color[k] < 0 || e.color[k] > 1,
+              ),
+          ))
+      )
+        fail('INVALID_EFFECT');
       if (numeric.has(key) && (typeof value !== 'number' || !Number.isFinite(value)))
         fail('INVALID_NUMBER', key);
       if (['width', 'height', 'fontSize'].includes(key) && value <= 0) fail('INVALID_SIZE', key);
@@ -406,7 +611,11 @@ export async function canvasRuntime(input) {
       )
         fail('INVALID_SIZE', key);
       if (key === 'opacity' && (value < 0 || value > 1)) fail('INVALID_OPACITY');
-      if (['fill', 'stroke'].includes(key) && !/^#[0-9a-fA-F]{6}$/.test(value))
+      if (
+        ['fill', 'stroke'].includes(key) &&
+        !(key === 'fill' && value === null) &&
+        !/^#[0-9a-fA-F]{6}$/.test(value)
+      )
         fail('INVALID_COLOR');
       if (['visible', 'clipsContent'].includes(key) && typeof value !== 'boolean')
         fail('INVALID_BOOLEAN', key);
@@ -449,13 +658,28 @@ export async function canvasRuntime(input) {
         if (op.slot === 'text' && n.type !== 'TEXT') fail('TEXT_REQUIRED');
       } else if (op.field !== 'visible' || op.asset.resolvedType !== 'BOOLEAN')
         fail('LIBRARY_VARIABLE_TYPE_MISMATCH');
+    } else if (op.op === 'place-in-section') {
+      const n = resolve(op.nodeId);
+      const parent = resolve(op.parentId);
+      writable(n);
+      writable(parent);
+      if (
+        n.id === root.id ||
+        n.type !== 'FRAME' ||
+        !['PAGE', 'SECTION'].includes(n.parent?.type) ||
+        parent.type !== 'SECTION' ||
+        !Number.isFinite(op.x) ||
+        !Number.isFinite(op.y) ||
+        typeof n.parent.insertChild !== 'function'
+      )
+        fail('INVALID_SECTION_PLACEMENT');
     } else if (op.op === 'update') {
       const n = resolve(op.nodeId);
       writable(n);
       if (n.type === 'PAGE') fail('PAGE_UPDATE_UNSUPPORTED', 'Edit a frame instead');
       validateProps(op.props || {}, n.type);
     } else {
-      if (!['insert', 'clone', 'instance', 'library-instance'].includes(op.op))
+      if (!['insert', 'clone', 'instance', 'library-instance', 'connector'].includes(op.op))
         fail('INVALID_OPERATION');
       if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(op.key || '') || aliases.has(op.key))
         fail('INVALID_BINDING');
@@ -464,7 +688,21 @@ export async function canvasRuntime(input) {
       if (!['PAGE', 'FRAME', 'GROUP', 'SECTION', 'COMPONENT'].includes(parent.type))
         fail('INVALID_PARENT');
       let type;
-      if (op.op === 'library-instance') {
+      if (op.op === 'connector') {
+        if (typeof api.createConnector !== 'function')
+          fail(
+            'NATIVE_CONNECTOR_UNAVAILABLE',
+            'Preflight only, no edits. Read the scope, then call pixso_browser_route for canvas-drag before attaching in Pixso.',
+          );
+        const start = resolve(op.from),
+          end = resolve(op.to);
+        if (
+          start === end ||
+          [start, end].some((node) => ['PAGE', 'DOCUMENT', 'CONNECTOR'].includes(node.type))
+        )
+          fail('INVALID_STEP_ENDPOINT');
+        type = 'CONNECTOR';
+      } else if (op.op === 'library-instance') {
         if (!op.asset?.key || !op.asset?.sourceFileKey || !op.asset?.name)
           fail('LIBRARY_ASSET_REQUIRED');
         if (
@@ -492,7 +730,14 @@ export async function canvasRuntime(input) {
           seen.add(key);
         }
       } else if (op.op === 'insert') {
-        type = { frame: 'FRAME', rectangle: 'RECTANGLE', text: 'TEXT' }[op.kind];
+        type = { frame: 'FRAME', rectangle: 'RECTANGLE', text: 'TEXT', section: 'SECTION' }[
+          op.kind
+        ];
+        if (
+          type === 'SECTION' &&
+          (parent.type !== 'PAGE' || typeof api.createSection !== 'function')
+        )
+          fail('NATIVE_SECTION_UNAVAILABLE');
         if (!type) fail('INVALID_KIND');
       } else {
         const source = get(op.op === 'clone' ? op.sourceId : op.componentId);
@@ -650,6 +895,34 @@ export async function canvasRuntime(input) {
     fail('STALE_REVISION', 'The design changed while loading fonts');
   for (const [id, state] of sourceStates)
     if (snapshot(get(id)).state !== state) fail('STALE_SOURCE', id);
+  // 图片资源不属于图层树，创建后即使回滚也只留下无引用的文件资源，不影响快照。
+  if (importedImages.size) {
+    if (typeof api.createImage !== 'function') fail('IMAGE_IMPORT_UNSUPPORTED');
+    const B = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const L = new Uint8Array(128);
+    for (let i = 0; i < 64; i++) L[B.charCodeAt(i)] = i;
+    const decode = (s) => {
+      const pad = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0;
+      const out = new Uint8Array((s.length / 4) * 3 - pad);
+      let o = 0;
+      for (let i = 0; i < s.length; i += 4) {
+        const n =
+          (L[s.charCodeAt(i)] << 18) |
+          (L[s.charCodeAt(i + 1)] << 12) |
+          (L[s.charCodeAt(i + 2)] << 6) |
+          L[s.charCodeAt(i + 3)];
+        if (o < out.length) out[o++] = n >> 16;
+        if (o < out.length) out[o++] = (n >> 8) & 255;
+        if (o < out.length) out[o++] = n & 255;
+      }
+      return out;
+    };
+    for (const [hash, data] of importedImages) {
+      if (api.getImageByHash?.(hash)) continue;
+      const created = api.createImage(decode(data));
+      if (created?.hash !== hash) fail('IMAGE_HASH_MISMATCH', hash);
+    }
+  }
   aliases.clear();
   const undo = [],
     created = {},
@@ -666,6 +939,20 @@ export async function canvasRuntime(input) {
       },
     },
   ];
+  // 编辑器可能补默认字段并将颜色转换成浮点值，逐项核实请求的属性。
+  function matches(actual, expected) {
+    if (typeof expected === 'number')
+      return Number.isFinite(actual) && Math.abs(actual - expected) < 0.0001;
+    if (Array.isArray(expected))
+      return (
+        Array.isArray(actual) &&
+        expected.length === actual.length &&
+        expected.every((v, i) => matches(actual[i], v))
+      );
+    if (expected && typeof expected === 'object')
+      return !!actual && Object.keys(expected).every((k) => matches(actual[k], expected[k]));
+    return actual === expected;
+  }
   function setProps(n, props, recording) {
     const saved = {};
     // 新建节点由整节点移除补偿，仅修改已有节点时才读取恢复字段。
@@ -717,13 +1004,31 @@ export async function canvasRuntime(input) {
         ].includes(key)
       )
         continue;
-      if (key === 'fill') n.fills = color(value);
+      if (key === 'imageFill') n.fills = [imagePaints.get(value)];
+      else if (key === 'fill') n.fills = value === null ? [] : color(value);
       else if (key === 'stroke') n.strokes = color(value);
-      else n[key] = value;
+      else if (!key.endsWith('AxisSizingMode')) n[key] = value;
     }
-    if (props.width !== undefined || props.height !== undefined)
-      n.resize(props.width ?? n.width, props.height ?? n.height);
+    if (props.width !== undefined || props.height !== undefined) {
+      if (n.type === 'SECTION' && typeof n.resizeWithoutConstraints === 'function')
+        n.resizeWithoutConstraints(props.width ?? n.width, props.height ?? n.height);
+      else n.resize(props.width ?? n.width, props.height ?? n.height);
+    }
+    for (const key of ['primaryAxisSizingMode', 'counterAxisSizingMode'])
+      if (props[key] !== undefined) n[key] = props[key];
     for (const [key, value] of Object.entries(props)) {
+      if (key === 'imageFill') {
+        if (!matches(n.fills, [imagePaints.get(value)])) fail('READBACK_MISMATCH', n.id + '.fills');
+        continue;
+      }
+      if (key === 'effects' || key === 'lineHeight') {
+        if (!matches(n[key], value)) fail('READBACK_MISMATCH', n.id + '.' + key);
+        continue;
+      }
+      if (key === 'fill' && value === null) {
+        if (n.fills?.length !== 0) fail('READBACK_MISMATCH', n.id + '.fills');
+        continue;
+      }
       let actual = n[key];
       if (key === 'text') actual = n.characters;
       if (key === 'fill' || key === 'stroke')
@@ -813,6 +1118,24 @@ export async function canvasRuntime(input) {
             `${n.id}: expected ${variable.id}, actual ${JSON.stringify(plain(n.boundVariables))}`,
           );
         updated.push(n.id);
+      } else if (op.op === 'place-in-section') {
+        const n = resolve(op.nodeId),
+          dest = resolve(op.parentId);
+        const old = n.parent,
+          index = old.children.findIndex((child) => child.id === n.id);
+        const x = n.x,
+          y = n.y;
+        undo.push(() => {
+          old.insertChild(index, n);
+          n.x = x;
+          n.y = y;
+        });
+        dest.appendChild(n);
+        n.x = op.x;
+        n.y = op.y;
+        if (n.parent?.id !== dest.id || n.x !== op.x || n.y !== op.y)
+          fail('SECTION_PLACEMENT_MISMATCH', n.id);
+        updated.push(n.id);
       } else if (op.op === 'update') {
         const n = resolve(op.nodeId);
         setProps(n, op.props || {}, true);
@@ -820,7 +1143,9 @@ export async function canvasRuntime(input) {
       } else {
         const parent = resolve(op.parentId);
         let n;
-        if (op.op === 'clone') n = get(op.sourceId).clone();
+        if (op.op === 'insert' && op.kind === 'section') n = api.createSection();
+        else if (op.op === 'connector') n = api.createConnector();
+        else if (op.op === 'clone') n = get(op.sourceId).clone();
         else if (op.op === 'instance') n = get(op.componentId).createInstance();
         else if (op.op === 'library-instance') n = librarySources.get(op.key).createInstance();
         else
@@ -834,6 +1159,44 @@ export async function canvasRuntime(input) {
           if (!n.removed) n.remove();
         });
         parent.appendChild(n);
+        if (op.op === 'connector') {
+          if (n.type !== 'CONNECTOR' || !('connectorStart' in n) || !('connectorEnd' in n))
+            fail(
+              'NATIVE_BINDING_UNAVAILABLE',
+              'Attach the endpoints with the Pixso connector tool',
+            );
+          const start = resolve(op.from),
+            end = resolve(op.to);
+          n.connectorStart = { endpointNodeId: start.id, magnet: op.startMagnet ?? 'AUTO' };
+          n.connectorEnd = { endpointNodeId: end.id, magnet: op.endMagnet ?? 'AUTO' };
+          if (op.dashPattern !== undefined) n.dashPattern = op.dashPattern;
+          for (const [field, value] of Object.entries(op.nativeStyle ?? {})) {
+            if (
+              !['connectorStartStrokeCap', 'connectorEndStrokeCap', 'connectorLineType'].includes(
+                field,
+              ) ||
+              !(field in n)
+            )
+              fail('CONNECTOR_STYLE_UNAVAILABLE', field);
+            n[field] = value;
+          }
+          const native = get(n.id);
+          if (
+            native?.connectorStart?.endpointNodeId !== start.id ||
+            native?.connectorEnd?.endpointNodeId !== end.id ||
+            Object.entries(op.nativeStyle ?? {}).some(
+              ([field, value]) => native[field] !== value,
+            ) ||
+            (op.startMagnet &&
+              op.startMagnet !== 'AUTO' &&
+              native.connectorStart.magnet !== op.startMagnet) ||
+            (op.endMagnet &&
+              op.endMagnet !== 'AUTO' &&
+              native.connectorEnd.magnet !== op.endMagnet) ||
+            (op.dashPattern !== undefined && !matches(native.dashPattern, op.dashPattern))
+          )
+            fail('CONNECTOR_READBACK_MISMATCH', n.id);
+        }
         aliases.set(op.key, n);
         created[op.key] = n.id;
         if (n.type === 'TEXT' && op.op === 'insert')

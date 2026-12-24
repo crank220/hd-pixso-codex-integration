@@ -1,6 +1,6 @@
 {
   "name": "hd-pixso-codex-integration",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "private": true,
   "type": "module",
   "description": "HD Codex + Pixso 双向工作流：支持本地/远程连接、组件与品牌样式复用、图层精修及公司 UI/UX 标注。",
@@ -9,6 +9,8 @@
   },
   "scripts": {
     "dev": "node --watch src/cli/server.js",
+    "plugin:dev": "node scripts/prepare-dev-plugin.js",
+    "plugin:dev:watch": "node scripts/watch-dev-plugin.js",
     "start": "node dist/server.js",
     "build": "node scripts/build.js",
     "test": "node --test tests/unit/*.test.js tests/integration/*.test.js",

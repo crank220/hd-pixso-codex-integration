@@ -1,5 +1,14 @@
 node_modules/
 artifacts/
+/.tmp-probe/
+/avatar-check-1224-1937/round-*.mjs
+
+# Local browser screenshots and previews
+/*-ego/**/*.png
+/*-ego/**/*.jpg
+/*-ego/**/*.jpeg
+/*-ego/**/*.webp
+
 .pixso-codex.local.json
 *.log
 .DS_Store

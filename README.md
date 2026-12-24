@@ -41,7 +41,9 @@ codex plugin add hd-pixso-codex@hd-design-plugins
 
 ### 3. 在 Codex 输入需求
 
-输入 `$hd-design` 调用技能，把示例中的文件名、页面名和需求替换成实际内容：
+新会话只发 `$hd-design` 就能看到输入引导。也可以直接粘贴需求文档路径和 Pixso 目标页链接，参考稿和系统链接选填。多条 Pixso 链接请区分「目标」和「参考」。标注只取 UI/UX 规范及明确指定的参考范围。
+
+也可以用自然语言指定本地文件、页面和需求，例如
 
 ```text
 $hd-design
@@ -126,7 +128,25 @@ $hd-design
 
 首次安装见[快速接入](#快速接入)。
 
-已安装用户在 Codex 插件管理中刷新来源、更新至 **0.5.2**，然后开始新会话；客户端菜单/更新命令以其版本为准。仓库自带独立 `dist/`，安装后无需在缓存目录执行 npm install。也可从 GitHub Release 下载 ZIP。确保 Node 可从 Codex 的 PATH 找到。
+已安装用户在 Codex 插件管理中刷新来源、更新至 **0.5.6**，然后开始新会话；客户端菜单/更新命令以其版本为准。仓库自带独立 `dist/`，安装后无需在缓存目录执行 npm install。也可从 GitHub Release 下载 ZIP。确保 Node 可从 Codex 的 PATH 找到。
+
+### 首稿执行说明书与逐步对照
+
+已有界面按同端、同用途、同状态核对，依次使用 Pixso 原生组件、普通可编辑图层、授权系统 UI 实测还原。都不可用时按项目规范补齐。复制受限时用可用浏览器量取网页 DOM 与 CSS，并在目标页建立可编辑图层。首稿通过 `drawingSteps[].reuse` 登记候选来源，MCP 返回 `annotationPlan.reuseMethod`。来源变化可在 `pixso_checkpoint` 更新。详见[复用业务组件](skills/hd-design/references/operations.md#复用业务组件)。
+
+连线样式[按本次规范和同用途设计师稿取样](skills/hd-design/references/annotations.md#连线取样)。通过 `pixso_read.connectorStyle` 查阅样式和来源，绘制时用 `connector.styleFrom` 传入同一组来源。每个规范属性单独优先，未开放的箭头或线型在 Pixso 中目视核对。
+
+交互说明可用 `rules[].guide` 生成正文，核对时用 `controlId` 定位来源控件。画原生连接线前，`pixso_read` 的 `routing` 按实际图层和本组连线给出吸附方向、折点或冲突位置。见[交互旁注与连线规划](skills/hd-design/references/annotations.md#交互旁注正文)。
+
+首稿以用户操作流程组织。每个模块写明目标 `goal`，用 `drawingSteps[].flow` 记录真实入口、操作、结果和恢复方式。主线从左至右，分支在来源画面下方，局部反馈靠近控件。续作时 `annotationPlan.flowSource` 可定位来源步骤的核对节点。已有无流程字段的计划仍可继续。
+
+打开独立弹窗画板时标记 `opensOverlay:true`。确定后刷新原表格、取消关闭、选择素材后回填都只写旁注。确认进入新页面仍画去线。规划结果 `note-only` 不创建连接线，详见[连线取舍](skills/hd-design/references/annotations.md#连线取舍)。用 `visualReview.textChecks` 按已确认的需求逐字检查计数和提示文案，详见[验收示例](skills/hd-design/references/prototype-to-design.md#验收示例)。
+
+浏览器按操作自动检测，优先 Ego Browser，其次 Chrome DevTools MCP、Codex 内置浏览器。无需强制安装 Ego。执行者只读探测并把结果传给 `pixso_browser_route`。无浏览器时使用 HD Pixso MCP 完成可独立验证的工作，列明未验证项。用户指定工具、登录、权限和接管限制优先。详见[浏览器自动检测](skills/hd-design/references/ego-workflow.md#浏览器自动检测)。
+
+确保可访问项目参考稿与标注规范。按 [浏览器与 MCP 分步绘制](skills/hd-design/references/ego-workflow.md) 绑定参考并读取规范，在 `pixso_outline` 中提交 modules（含 drawingSteps）与 rules。在会话内查看返回的 Markdown，按当前步骤绘制，使用 `pixso_checkpoint` 登记对照和修正。仅连线待核对时，插件把问题记入 `pendingConnectors`，继续下一个独立模块，最后返回未验收分区。整稿交付仍须验证各条连线。更新工具后新开会话。旧进度提示 needsOutline 时保留原分区重登计划。普通增量改稿沿用原有接口。
+
+执行说明书、核验文档和截图默认不写入本地文件。未完成的首稿会暂存续作进度，正式审计通过后自动清除。验收结束时清理本次生成的临时核验文件，在对话中报告结论和未验证项。需要留档时可明确指定要保存的材料。
 
 ### 0.5.2 项目与页面规则
 
@@ -181,7 +201,7 @@ Windows 也可使用 `node "C:\path\hd-pixso-codex\dist\login.js"`。终端输�
 
 1. 新会话调用 `$hd-design`，描述页面/图层链接、需求和指定修改范围；先识别是否为小灰云星空项目及实际涉及的端。
 2. 先查看设计文件已有页面，盘点功能、组件、风格和交互，确定本次增量并保留原管理功能；有Vue项目时提供根目录，核对锁文件和映射。
-3. 运行内置UI/UX Pro Max检索；新项目确定视觉系统，改版按单一问题查询，保留品牌覆盖。
+3. 先沿用有效设计稿，再用项目规范和已有组件补齐样式或状态。仍有缺口时必须检索 UI/UX Pro Max，落实适用的建议并核对成稿。从零设计且缺少整页视觉基线时先检索设计系统。详见[样式来源与检索规则](skills/hd-design/SKILL.md#使用-uiux-pro-max)。
 4. 所有项目读取并使用「UI/UX设计标注系统」。多端任务每端独立页面，再组织产品场景、共用状态和差异；仅改指定页面，新增页面及分组名称加一次 `「hd-design」`，如 `三期「hd-design」`。修改其他页面先确认，删除页面必须确认。公共规则只保留一份，注释仅精炼说明关键业务差异，不写教程或自动恢复已删除注释。
 5. 按最新revision写入，逐层读回；检查字体、几何、截图、各工具/页面状态。
 6. 全部已授权任务完成并保存、验收后再结束；真实阻塞明确缺项与所需支持。原生注释、视觉标注、评论、原型与运行逻辑分别验收；原生注释重开并刷新读回，MCP没有写入口时可用获授权的原生界面。详见[真实需求迭代](skills/hd-design/references/design-iteration.md)。
@@ -198,13 +218,16 @@ Windows 也可使用 `node "C:\path\hd-pixso-codex\dist\login.js"`。终端输�
 | --- | --- |
 | `pixso_connect` | 选择local/remote，清空旧范围 |
 | `pixso_status` | 读取连接能力、本地活动文件或远程链接目标 |
-| `pixso_begin` | 本地按唯一 pageName 绑定页面/子树，缺省活动页；远程必须targetUrl |
-| `pixso_read` | 最新状态与revision |
-| `pixso_patch` | 受限声明式编辑，最多50项，含原生组件实例、共享样式应用和可见性变量绑定 |
+| `pixso_browser_route` | 按当前操作的能力和只读探测结果选择浏览器，支持仅使用 MCP |
+| `pixso_begin` | 本地按唯一 pageName 绑定页面/子树，缺省活动页；远程必须targetUrl；支持 `kind:"reference"` 标记参考范围 |
+| `pixso_outline` | 登记首稿模块、规则和绘制步骤，生成说明书 |
+| `pixso_checkpoint` | 用 MCP 预览或同版 browserPreview 核对步骤，按模块跟进连线、原生注释及待修项 |
+| `pixso_read` | 最新状态与 revision，支持 page 按子树分页读取 |
+| `pixso_patch` | 受限声明式编辑，最多50项，含原生组件实例、共享样式应用和可见性变量绑定；首稿触发跨文件参考/IA/AutoLayout 硬约束 |
 | `pixso_library` | 按库检索页面、组件、样式、变量与实际属性 |
 | `pixso_components` | 查真实组件/变体 |
 | `pixso_read_reference` | 只读提取规范文字与组件；远程传规范targetUrl |
-| `pixso_audit` | 字体/溢出、明确图层组尺寸坐标检查与规范读取证据 |
+| `pixso_audit` | 字体、溢出、同组尺寸、规范读取及 visualReview 参考值、图片、同屏状态和截图检查 |
 | `pixso_preview` | 授权范围内截图 |
 | `inspect_vue_project` | 只读项目、锁版本与组件目录 |
 | `resolve_vue_component` | 显式组件映射与复用优先级 |
@@ -212,6 +235,43 @@ Windows 也可使用 `node "C:\path\hd-pixso-codex\dist\login.js"`。终端输�
 参考：[连接](skills/hd-design/references/connections.md) · [精修](skills/hd-design/references/quality.md) · [图标状态](skills/hd-design/references/icon-states.md) · [标注](skills/hd-design/references/annotations.md) · [图层操作](skills/hd-design/references/operations.md)
 
 ## 开发与检查
+
+### 从设计师稿跨文件复用
+
+将获准的设计稿绑定为只读参考，使用 `pixso_read.reuse` 的 `discover` 查询子树依赖。可用 `reference-instance`、`reference-style`、`reference-variable` 按源节点导入原生资源，不需要预先登记业务库。需有对应资源的访问权限及可导入版本。目录库仍使用原 libraryId。
+
+复杂业务画板支持 Ego Browser 或 Chrome DevTools MCP 执行原生复制。可明确指定「仅使用 Chrome」。插件依据本次能力探测选择工具，`prepare-copy` 记录粘贴前的图层，浏览器执行快捷键，`verify-copy` 核对新增子树、组件与样式引用。原生复制会替换系统剪贴板。工具不能保证所有宿主都能传递 Pixso 格式，使用后仍需预览。详见[参考资源导入和原生复制](skills/hd-design/references/operations.md#参考资源导入)。
+
+### 线上版与本地开发版同时使用
+
+保留从 GitHub 安装的正式版，运行以下命令生成独立的本地开发版：
+
+```powershell
+npm run plugin:dev
+codex plugin marketplace add "D:\huidu\hd-pixso-codex-integration\artifacts\codex-dev"
+codex plugin add hd-pixso-codex-dev@hd-design-local
+```
+
+市场路径按实际仓库位置调整，也可复制生成命令输出的绝对路径。开发版生成在已被 Git 忽略的 `artifacts/codex-dev`，正式发布清单与技能源码保持原名。
+
+| 入口 | 线上版 | 本地开发版 |
+| --- | --- | --- |
+| 市场 | `hd-design-plugins` | `hd-design-local` |
+| 插件 | `hd-pixso-codex` | `hd-pixso-codex-dev` |
+| 技能 | `$hd-design` | `$hd-design-dev` |
+| MCP | `hd_pixso` | `hd_pixso_dev` |
+
+新建 Codex 会话，通过 `$hd-design-dev` 明确选择开发版。运行 `npm run plugin:dev:watch` 后会监听 `src/`、`skills/`、`assets/` 和插件配置；保存时自动构建必要的 MCP 代码、生成开发包并刷新安装缓存。`skills/` 下新增技能会生成带 `-dev` 后缀的调用名。**刷新后新建会话**使用更新后的 skill 和 MCP；正在运行的会话不会热加载。无需发布或改版本号。若桌面端新会话未刷新，退出并重开 Codex。
+
+仅修改技能无需构建或安装依赖；修改 MCP 源码时先执行 `npm ci`（首次）和 `npm run build`，再生成、安装开发版。开发版仍连接实际 Pixso 文件，设计修改按用户指定范围执行。两个版本的 MCP 进程分别保存范围与快照；切换版本后重新读取和绑定目标。
+
+本地开发版已安装后，单次更新仍执行上面的三条命令；`npm run plugin:dev` 只生成开发包，后两条命令刷新本地市场和安装。需要持续同步时，在仓库根目录运行 `npm run plugin:dev:watch` 并保持终端开启，按 Ctrl+C 停止。生成或刷新完成均需新建会话，再调用 `$hd-design-dev`。
+
+画第一版前，根据参考稿和页面用途选定视觉目标，把具体画法用在代表页。查看实际尺寸的截图，按同一目标复查和精修，再将有效做法用于同类页面。普通任务无需额外提示才执行；交付分别说明业务、视觉、素材和标注的完成情况。`pixso_audit` 的几何与规范读取结果不代表自动通过视觉验收。详见[精修与交付](skills/hd-design/references/quality.md)。
+
+需要通用图片占位时，可以直接说「用插件内置的多人书写图作为封面和预览」。[这张横图](assets/placeholders/group-writing.png)随插件安装，使用时无需访问原设计文件。插件优先使用指定素材，缺图时可按[内置占位图说明](skills/hd-design/references/operations.md#内置占位图)填充。
+
+从原型生成时按[原型转成稿](skills/hd-design/references/prototype-to-design.md)执行。跨文件模板默认提取单层，加 `subtree` 可从已绑定参考复用[多层业务组件](skills/hd-design/references/operations.md#复用业务组件)，显式替换文字、图片及目标范围内的图标实例。正式组件继续走库实例。视觉检查按显式选择的源节点和状态执行，不内置项目尺寸。用 `node --test tests/integration/design-quality.test.js` 运行合成案例回归。
 
 源码已按职责分类，目录与依赖边界见[开发结构说明](docs/architecture.md)，版本变化见[更新记录](docs/changelog.md)。`dist/` 是可直接运行的发布产物，源码调整后通过构建更新，不手动编辑。
 

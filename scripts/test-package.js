@@ -11,10 +11,14 @@ const client = new Client({ name: 'package-acceptance', version });
 try {
   // 检查实际 ZIP 清单，确保目录迁移没有把开发依赖、凭据或本地缓存带入发布包。
   const archivePath = `artifacts/hd-pixso-codex-${version}.zip`;
-  const entries = execFileSync('unzip', ['-Z1', archivePath], { encoding: 'utf8' })
+  const windows = process.platform === 'win32';
+  const entries = execFileSync(windows ? 'tar' : 'unzip', [windows ? '-tf' : '-Z1', archivePath], {
+    encoding: 'utf8',
+  })
     .trim()
     .split('\n');
   for (const entry of entries) {
+    if (entry.includes('标注系统优化方案.md')) throw Error('Internal design notes in ZIP');
     if (
       !entry.startsWith('hd-pixso-codex/') ||
       entry
@@ -26,10 +30,14 @@ try {
     )
       throw Error(`Unexpected release entry: ${entry}`);
   }
-  execFileSync('unzip', ['-q', `artifacts/hd-pixso-codex-${version}.zip`, '-d', temp]);
+  if (windows) execFileSync('tar', ['-xf', archivePath, '-C', temp]);
+  else execFileSync('unzip', ['-q', archivePath, '-d', temp]);
   const root = join(temp, 'hd-pixso-codex');
   await access(join(root, 'examples/pixso-codex.example.json'));
   await access(join(root, 'docs/architecture.md'));
+  const placeholder = 'assets/placeholders/group-writing.png';
+  if (!(await readFile(join(root, placeholder))).equals(await readFile(placeholder)))
+    throw Error('Bundled image placeholder differs from source');
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
@@ -41,7 +49,50 @@ try {
   if (client.getServerVersion()?.version !== version)
     throw Error('Packaged MCP version differs from package.json');
   const tools = await client.listTools();
-  if (tools.tools.length !== 12) throw Error('Incomplete package tool inventory');
+  if (
+    tools.tools.length !== 15 ||
+    !tools.tools.some((tool) => tool.name === 'pixso_read' && tool.inputSchema.properties?.reuse) ||
+    !tools.tools.some(
+      (tool) =>
+        tool.name === 'pixso_patch' &&
+        JSON.stringify(tool.inputSchema).includes('reference-instance') &&
+        JSON.stringify(tool.inputSchema).includes('group-writing'),
+    ) ||
+    !tools.tools.some(
+      (tool) =>
+        tool.name === 'pixso_checkpoint' &&
+        tool.inputSchema.required?.includes('resultShot') &&
+        tool.inputSchema.properties?.browserPreview,
+    ) ||
+    !tools.tools.some(
+      (tool) =>
+        tool.name === 'pixso_audit' &&
+        tool.inputSchema.properties?.deferReason &&
+        JSON.stringify(tool.inputSchema).includes('nativeAnnotations'),
+    ) ||
+    !tools.tools.some(
+      (tool) => tool.name === 'pixso_outline' && tool.inputSchema.required?.includes('rules'),
+    )
+  )
+    throw Error('Incomplete package tool inventory');
+  const route = await client.callTool({
+    name: 'pixso_browser_route',
+    arguments: {
+      required: ['dom-css', 'native-copy-paste'],
+      probes: {
+        ego: { status: 'missing' },
+        'chrome-devtools': {
+          status: 'ready',
+          capabilities: ['dom-css', 'page', 'screenshot', 'tab-switch', 'native-copy-paste'],
+        },
+      },
+    },
+  });
+  if (
+    route.structuredContent?.action !== 'use' ||
+    route.structuredContent.provider !== 'chrome-devtools'
+  )
+    throw Error('Packaged browser routing failed');
   const result = await client.callTool({
     name: 'resolve_vue_component',
     arguments: { semantic: 'table' },
@@ -76,7 +127,7 @@ try {
   }
   const search = JSON.parse(
     execFileSync(
-      process.env.PYTHON || 'python3',
+      process.env.PYTHON || (windows ? 'python' : 'python3'),
       [
         join(root, 'skills/hd-design/vendor/ui-ux-pro-max/scripts/search.py'),
         'active selected state',
@@ -90,7 +141,7 @@ try {
   if (search.domain !== 'ux' || !search.results?.length)
     throw Error('Packaged UI/UX search failed outside repository');
   console.log(
-    'Extracted ZIP starts standalone without node_modules; 12 tools, component resolution and bundled UI/UX search verified',
+    'Extracted ZIP starts standalone without node_modules; 15 tools, browser routing, component resolution and bundled UI/UX search verified',
   );
 } finally {
   await client.close();

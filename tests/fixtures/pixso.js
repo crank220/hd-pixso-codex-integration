@@ -1,8 +1,18 @@
 // 提供最小合成 Plugin API 边界，不包含公司设计内容，也不写入原生应用。
+import { createHash } from 'node:crypto';
+
 /** 仅复现被范围引擎使用的行为；不代表原生排版、字体或截图能力已验证。 */
 export function fakePixso() {
   let next = 100;
   const nodes = new Map();
+  // 与真实 Pixso 一致：图片 hash 为原始字节的 SHA1。
+  const images = new Map();
+  const image = (bytes) => {
+    const hash = createHash('sha1').update(bytes).digest('hex');
+    if (!images.has(hash))
+      images.set(hash, { hash, getBytesAsync: async () => new Uint8Array(bytes) });
+    return images.get(hash);
+  };
   class Node {
     constructor(type, id = String(++next)) {
       Object.assign(this, {
@@ -20,6 +30,13 @@ export function fakePixso() {
         strokeWeight: 1,
         cornerRadius: 0,
         layoutMode: 'NONE',
+        primaryAxisSizingMode: 'FIXED',
+        counterAxisSizingMode: 'FIXED',
+        primaryAxisAlignItems: 'MIN',
+        counterAxisAlignItems: 'MIN',
+        layoutGrow: 0,
+        layoutAlign: 'INHERIT',
+        effects: [],
         children: [],
         textAutoResize: 'WIDTH_AND_HEIGHT',
         fontName: { family: 'Noto Sans SC', style: 'Regular' },
@@ -97,6 +114,8 @@ export function fakePixso() {
     createFrame: () => new Node('FRAME'),
     createRectangle: () => new Node('RECTANGLE'),
     createText: () => new Node('TEXT'),
+    createImage: (bytes) => image(Uint8Array.from(bytes)),
+    getImageByHash: (hash) => images.get(hash) ?? null,
     viewport: { scrollAndZoomIntoView() {} },
   };
   p.selection = [frame];

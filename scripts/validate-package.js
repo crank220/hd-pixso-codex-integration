@@ -46,12 +46,15 @@ for (const file of [
   'dist/THIRD_PARTY_LICENSES.txt',
   'skills/hd-design/SKILL.md',
   'assets/icon.svg',
+  'assets/placeholders/group-writing.png',
   'assets/libraries/ant-design-vue.json',
   'assets/libraries/registry.json',
   'assets/libraries/company-styles.json',
   'assets/libraries/annotations.json',
   'skills/hd-design/references/library.md',
   'skills/hd-design/references/design-iteration.md',
+  'skills/hd-design/references/prototype-to-design.md',
+  'skills/hd-design/references/ego-workflow.md',
   'skills/hd-design/references/xiaohuiyun.md',
 ])
   await access(file);

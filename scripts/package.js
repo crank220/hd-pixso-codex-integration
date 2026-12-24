@@ -25,11 +25,17 @@ for (const path of [
 ])
   await cp(path, `${root}/${path}`, {
     recursive: true,
-    filter: (path) => !path.split(/[\\/]/).includes('__pycache__') && !path.endsWith('.pyc'),
+    filter: (path) =>
+      !path.endsWith('标注系统优化方案.md') &&
+      !path.split(/[\\/]/).includes('__pycache__') &&
+      !path.endsWith('.pyc'),
   });
 const archive = `artifacts/${name}-${version}.zip`;
 await rm(archive, { force: true });
-execFileSync('zip', ['-qr', `${name}-${version}.zip`, name], { cwd: 'artifacts' });
+const windows = process.platform === 'win32';
+execFileSync(windows ? 'tar' : 'zip', [windows ? '-acf' : '-qr', `${name}-${version}.zip`, name], {
+  cwd: 'artifacts',
+});
 const hash = createHash('sha256')
   .update(await readFile(archive))
   .digest('hex');
